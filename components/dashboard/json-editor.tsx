@@ -119,7 +119,7 @@ export function JsonEditor({
         aria-invalid={invalid || undefined}
         className={cn(
           CODE_CLASS,
-          "relative block h-72 min-h-32 w-full resize-y overflow-auto bg-transparent text-transparent caret-foreground outline-none selection:bg-sky-500/25 selection:text-transparent"
+          "relative block h-72 min-h-32 max-h-[calc(20lh+1.25rem)] w-full resize-y overflow-auto bg-transparent text-transparent caret-foreground outline-none selection:bg-sky-500/25 selection:text-transparent"
         )}
         {...props}
       />

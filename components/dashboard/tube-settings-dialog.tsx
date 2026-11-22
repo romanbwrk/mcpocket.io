@@ -235,7 +235,7 @@ function SettingsForm({
               placeholder='{ "type": "object", "required": ["email"] }'
               rows={10}
               spellCheck={false}
-              className="max-h-80 font-mono text-[0.7rem]"
+              className="font-mono text-[0.7rem]"
               aria-invalid={!schema.ok || undefined}
             />
             {schema.ok ? (
