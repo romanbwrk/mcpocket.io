@@ -167,6 +167,9 @@ export default async function McpPage({
   --header "X-Agent-Id: my-agent"`,
     claudeSse: `claude mcp add --transport sse ${name} "${mcp.endpoints.sse}" \\
   --header "Authorization: Bearer ${shellSecret}"`,
+    npx: `npx -y mcp-remote ${mcp.endpoints.http} \\
+  --header "Authorization: Bearer ${shellSecret}" \\
+  --header "X-Agent-Id: my-agent"`,
     urlOnly: JSON.stringify(
       { mcpServers: { [name]: { type: "http", url: keyUrls.http } } },
       null,
@@ -547,6 +550,10 @@ export default async function McpPage({
           <CopyBlock
             title="Claude Code · legacy SSE"
             code={snippets.claudeSse}
+          />
+          <CopyBlock
+            title="Any stdio client · npx (mcp-remote bridge)"
+            code={snippets.npx}
           />
           <CopyBlock
             title="mcp.json · Streamable HTTP (Cursor, VS Code, …)"
