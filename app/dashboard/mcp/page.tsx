@@ -373,6 +373,63 @@ export default async function McpPage({
         )}
       </Section>
 
+      <Section title="Connect a client">
+        <div className="grid gap-4 lg:grid-cols-2">
+          <CopyBlock
+            title="Command · npx (mcp-remote bridge, any stdio client)"
+            code={snippets.npx}
+          />
+          <CopyBlock
+            title="mcp.json · Streamable HTTP (Cursor, VS Code, …)"
+            code={snippets.httpJson}
+          />
+          <CopyBlock
+            title="Claude Code · Streamable HTTP"
+            code={snippets.claudeHttp}
+          />
+          <CopyBlock
+            title="Claude Code · legacy SSE"
+            code={snippets.claudeSse}
+          />
+        </div>
+        <details className="group border text-xs">
+          <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 font-medium hover:bg-muted/40">
+            <span className="text-muted-foreground transition-transform group-open:rotate-90">
+              ›
+            </span>
+            All other clients &amp; snippets (7)
+          </summary>
+          <div className="grid gap-4 border-t p-3 lg:grid-cols-2">
+            <CopyBlock
+              title="claude_desktop_config.json · stdio (Node.js)"
+              code={snippets.stdio}
+            />
+            <CopyBlock
+              title="claude_desktop_config.json · stdio via Docker"
+              code={snippets.docker}
+            />
+            <CopyBlock title="Smoke test · curl" code={snippets.curl} />
+            <CopyBlock
+              title="mcp.json · URL only (key in query)"
+              code={snippets.urlOnly}
+            />
+            <CopyBlock
+              title="REST GET · key in query"
+              code={snippets.restGet}
+            />
+          </div>
+        </details>
+        <p className="text-xs text-muted-foreground">
+          The stdio proxy reads <code>MCPOCKET_URL</code>,{" "}
+          <code>MCPOCKET_API_KEY</code>, <code>MCPOCKET_AGENT_ID</code> and
+          optionally <code>MCPOCKET_TUBE_ID</code> or{" "}
+          <code>MCPOCKET_FOLDER_ID</code> (binds it to one tube / folder); it
+          never opens the data directory itself. With npm use{" "}
+          <code>npm run --silent mcp:stdio</code> — npm&apos;s banner would
+          corrupt the protocol stream.
+        </p>
+      </Section>
+
       <Section title="Endpoints">
         <div className="border">
           <Table className="table-fixed">
@@ -538,50 +595,6 @@ export default async function McpPage({
           grants; a folder/tube scope hides everything outside it. Requests
           count against the key&apos;s rate limit (HTTP 429 with{" "}
           <code>RateLimit-*</code> headers).
-        </p>
-      </Section>
-
-      <Section title="Connect a client">
-        <div className="grid gap-4 lg:grid-cols-2">
-          <CopyBlock
-            title="Claude Code · Streamable HTTP"
-            code={snippets.claudeHttp}
-          />
-          <CopyBlock
-            title="Claude Code · legacy SSE"
-            code={snippets.claudeSse}
-          />
-          <CopyBlock
-            title="Any stdio client · npx (mcp-remote bridge)"
-            code={snippets.npx}
-          />
-          <CopyBlock
-            title="mcp.json · Streamable HTTP (Cursor, VS Code, …)"
-            code={snippets.httpJson}
-          />
-          <CopyBlock
-            title="claude_desktop_config.json · stdio (Node.js)"
-            code={snippets.stdio}
-          />
-          <CopyBlock
-            title="claude_desktop_config.json · stdio via Docker"
-            code={snippets.docker}
-          />
-          <CopyBlock title="Smoke test · curl" code={snippets.curl} />
-          <CopyBlock
-            title="mcp.json · URL only (key in query)"
-            code={snippets.urlOnly}
-          />
-          <CopyBlock title="REST GET · key in query" code={snippets.restGet} />
-        </div>
-        <p className="text-xs text-muted-foreground">
-          The stdio proxy reads <code>MCPOCKET_URL</code>,{" "}
-          <code>MCPOCKET_API_KEY</code>, <code>MCPOCKET_AGENT_ID</code> and
-          optionally <code>MCPOCKET_TUBE_ID</code> or{" "}
-          <code>MCPOCKET_FOLDER_ID</code> (binds it to one tube / folder); it
-          never opens the data directory itself. With npm use{" "}
-          <code>npm run --silent mcp:stdio</code> — npm&apos;s banner would
-          corrupt the protocol stream.
         </p>
       </Section>
 
