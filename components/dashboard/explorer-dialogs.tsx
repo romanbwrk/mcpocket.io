@@ -210,7 +210,7 @@ function FolderForm({ dialog, tree, close }: BodyProps) {
             ...(description && { description }),
           }),
         (folder) => {
-          if (parentId) expand([parentId])
+          expand(parentId ? [parentId, folder.id] : [folder.id])
           toast.success(`Folder “${folder.name}” created`)
           close()
         }
