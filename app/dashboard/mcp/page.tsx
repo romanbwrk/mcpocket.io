@@ -154,9 +154,9 @@ export default async function McpPage({
       secret
     ),
     rest: withApiKey(
-      selected?.kind === "tube"
-        ? `${mcp.baseUrl}/api/tubes/${encodeURIComponent(selected.id)}/items`
-        : `${mcp.baseUrl}/api/folders/tree`,
+      `${mcp.baseUrl}/api/tubes/${
+        selected?.kind === "tube" ? encodeURIComponent(selected.id) : "<tubeId>"
+      }/items?offset=0&limit=500`,
       secret
     ),
   }
@@ -443,6 +443,16 @@ export default async function McpPage({
             </TableHeader>
             <TableBody>
               <EndpointRow
+                transport="REST · key in URL"
+                note={`Any REST GET works with ?api_key= · items${
+                  selected?.kind === "tube"
+                    ? " of this tube"
+                    : " (pick a tube above for its URL)"
+                }, paged with offset & limit`}
+                method="GET"
+                value={keyUrls.rest}
+              />
+              <EndpointRow
                 transport="Streamable HTTP"
                 note={
                   selected
@@ -479,16 +489,6 @@ export default async function McpPage({
                 } and marks it completed (a single-field payload returns just that value). 204 when empty. Optional &agent_id=.`}
                 method="GET"
                 value={keyUrls.next}
-              />
-              <EndpointRow
-                transport="REST · key in URL"
-                note={
-                  selected?.kind === "tube"
-                    ? "Any REST GET works with ?api_key= · items of the tube"
-                    : "Any REST GET works with ?api_key= · folder tree"
-                }
-                method="GET"
-                value={keyUrls.rest}
               />
               <EndpointRow
                 transport="Legacy SSE messages"
