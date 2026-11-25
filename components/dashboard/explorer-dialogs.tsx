@@ -62,8 +62,6 @@ export type ExplorerDialog =
   | { kind: "createTube"; folderId: string | null }
   | { kind: "moveTube"; tube: ExplorerTube }
   | { kind: "cloneTube"; tube: ExplorerTube }
-  /** Tube from an export file; `folderId` preselects the target folder. */
-  | { kind: "importTube"; folderId: string | null }
   | { kind: "deleteTube"; tube: ExplorerTube }
   /** Public share link (+ QR code) of a tube or folder. */
   | { kind: "share"; target: ShareTarget }
@@ -128,7 +126,6 @@ function dialogKey(d: ExplorerDialog): string {
     case "createFolder":
       return `${d.kind}:${d.parentId}`
     case "createTube":
-    case "importTube":
       return `${d.kind}:${d.folderId}`
     case "renameFolder":
     case "moveFolder":
@@ -162,8 +159,6 @@ function DialogBody(props: BodyProps) {
       return <CreateTubeForm {...props} />
     case "cloneTube":
       return <CloneTubeForm {...props} />
-    case "importTube":
-      return <ImportTubeForm {...props} />
     case "share":
       return <ShareLinkDialogBody target={props.dialog.target} />
   }
@@ -277,7 +272,57 @@ function FolderForm({ dialog, tree, close }: BodyProps) {
   )
 }
 
-function CreateTubeForm({ dialog, tree, close }: BodyProps) {
+type TubeSource = "blank" | "import"
+
+/** "New tube" dialog: an empty tube, or one restored from an export file. */
+function CreateTubeForm(props: BodyProps) {
+  const [source, setSource] = React.useState<TubeSource>("blank")
+  const toggle = <TubeSourceToggle value={source} onChange={setSource} />
+  return source === "blank" ? (
+    <BlankTubeForm {...props} sourceToggle={toggle} />
+  ) : (
+    <ImportTubeForm {...props} sourceToggle={toggle} />
+  )
+}
+
+function TubeSourceToggle({
+  value,
+  onChange,
+}: {
+  value: TubeSource
+  onChange: (value: TubeSource) => void
+}) {
+  const choices: { value: TubeSource; label: string }[] = [
+    { value: "blank", label: "Blank" },
+    { value: "import", label: "From export file" },
+  ]
+  return (
+    <div
+      role="radiogroup"
+      aria-label="Start from"
+      className="grid grid-cols-2 gap-1 border p-0.5"
+    >
+      {choices.map((choice) => (
+        <Button
+          key={choice.value}
+          type="button"
+          size="sm"
+          role="radio"
+          aria-checked={value === choice.value}
+          variant={value === choice.value ? "secondary" : "ghost"}
+          onClick={() => onChange(choice.value)}
+        >
+          {choice.value === "import" && <FileUpIcon data-icon="inline-start" />}
+          {choice.label}
+        </Button>
+      ))}
+    </div>
+  )
+}
+
+type TubeFormProps = BodyProps & { sourceToggle: React.ReactNode }
+
+function BlankTubeForm({ dialog, tree, close, sourceToggle }: TubeFormProps) {
   const { pending, error, run } = useServerAction()
   const { expand } = useExpandedFolders()
   const router = useRouter()
@@ -316,6 +361,7 @@ function CreateTubeForm({ dialog, tree, close }: BodyProps) {
           A tube is a queue of items that agents can claim.
         </DialogDescription>
       </DialogHeader>
+      {sourceToggle}
       <FieldGroup>
         {options.length > 0 && (
           <Field>
@@ -502,7 +548,7 @@ function parseExportFile(name: string, text: string): ImportFile {
   }
 }
 
-function ImportTubeForm({ dialog, tree, close }: BodyProps) {
+function ImportTubeForm({ dialog, tree, close, sourceToggle }: TubeFormProps) {
   const { pending, error, run } = useServerAction()
   const { expand } = useExpandedFolders()
   const router = useRouter()
@@ -510,7 +556,7 @@ function ImportTubeForm({ dialog, tree, close }: BodyProps) {
   const [name, setName] = React.useState("")
   const [includeItems, setIncludeItems] = React.useState(true)
   const fileRef = React.useRef<HTMLInputElement>(null)
-  if (dialog.kind !== "importTube") return null
+  const initialFolderId = dialog.kind === "createTube" ? dialog.folderId : null
   const options = flattenFolders(tree)
   const data = file?.ok ? file.data : null
   const itemCount = data?.items?.length ?? 0
@@ -558,13 +604,14 @@ function ImportTubeForm({ dialog, tree, close }: BodyProps) {
   return (
     <form onSubmit={onSubmit} className="grid gap-4" noValidate>
       <DialogHeader>
-        <DialogTitle>Import tube</DialogTitle>
+        <DialogTitle>New tube</DialogTitle>
         <DialogDescription>
-          Creates a new tube from a <code>.tube.json</code> file made with{" "}
+          Restores a tube from a <code>.tube.json</code> file made with{" "}
           <strong>Export</strong>: settings, instructions, memory and items
           (status, results and errors included).
         </DialogDescription>
       </DialogHeader>
+      {sourceToggle}
       <FieldGroup>
         <Field data-invalid={(file && !file.ok) || undefined}>
           <FieldLabel htmlFor="import-tube-file">Export file</FieldLabel>
@@ -626,7 +673,7 @@ function ImportTubeForm({ dialog, tree, close }: BodyProps) {
                   id="import-tube-folder"
                   name="folder"
                   className="w-full"
-                  defaultValue={dialog.folderId ?? ROOT}
+                  defaultValue={initialFolderId ?? ROOT}
                 >
                   <NativeSelectOption value={ROOT}>
                     None (top level)
