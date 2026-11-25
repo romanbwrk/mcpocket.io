@@ -1,5 +1,6 @@
 "use client"
 
+import { FileUpIcon } from "lucide-react"
 import { usePathname, useRouter } from "next/navigation"
 import * as React from "react"
 import { toast } from "sonner"
@@ -10,6 +11,7 @@ import {
   createTubeAction,
   deleteFolderAction,
   deleteTubeAction,
+  importTubeAction,
   moveFolderAction,
   moveTubeAction,
   updateFolderAction,
@@ -27,6 +29,7 @@ import {
 import {
   Field,
   FieldDescription,
+  FieldError,
   FieldGroup,
   FieldLabel,
 } from "@/components/ui/field"
@@ -40,6 +43,10 @@ import {
   type ExplorerTube,
 } from "@/lib/dashboard/explorer"
 import type { ShareTarget } from "@/lib/dashboard/share"
+import {
+  TubeExportSchema,
+  type TubeExport,
+} from "@mcpocket/core/domain/tube-export"
 
 import { ActionError } from "./action-error"
 import { useExpandedFolders } from "./expanded-store"
@@ -55,6 +62,8 @@ export type ExplorerDialog =
   | { kind: "createTube"; folderId: string | null }
   | { kind: "moveTube"; tube: ExplorerTube }
   | { kind: "cloneTube"; tube: ExplorerTube }
+  /** Tube from an export file; `folderId` preselects the target folder. */
+  | { kind: "importTube"; folderId: string | null }
   | { kind: "deleteTube"; tube: ExplorerTube }
   /** Public share link (+ QR code) of a tube or folder. */
   | { kind: "share"; target: ShareTarget }
@@ -119,6 +128,7 @@ function dialogKey(d: ExplorerDialog): string {
     case "createFolder":
       return `${d.kind}:${d.parentId}`
     case "createTube":
+    case "importTube":
       return `${d.kind}:${d.folderId}`
     case "renameFolder":
     case "moveFolder":
@@ -152,6 +162,8 @@ function DialogBody(props: BodyProps) {
       return <CreateTubeForm {...props} />
     case "cloneTube":
       return <CloneTubeForm {...props} />
+    case "importTube":
+      return <ImportTubeForm {...props} />
     case "share":
       return <ShareLinkDialogBody target={props.dialog.target} />
   }
@@ -460,6 +472,202 @@ function CloneTubeForm({ dialog, tree, close }: BodyProps) {
       </FieldGroup>
       <ActionError error={error} />
       <Footer pending={pending} label="Clone tube" />
+    </form>
+  )
+}
+
+type ImportFile =
+  | { ok: true; name: string; data: TubeExport }
+  | { ok: false; name: string; error: string }
+
+/** Export file text → document, or a message explaining why not. */
+function parseExportFile(name: string, text: string): ImportFile {
+  let json: unknown
+  try {
+    json = JSON.parse(text)
+  } catch {
+    return { ok: false, name, error: "The file is not valid JSON" }
+  }
+  const parsed = TubeExportSchema.safeParse(json)
+  if (parsed.success) return { ok: true, name, data: parsed.data }
+  const issue = parsed.error.issues[0]
+  const where = issue?.path.length ? ` (at ${issue.path.join(".")})` : ""
+  return {
+    ok: false,
+    name,
+    error:
+      issue?.path[0] === "format" || issue?.path[0] === "version"
+        ? "Not a MCPocket tube export (expected format “mcpocket.tube”, version 1)"
+        : `Invalid tube export: ${issue?.message ?? "unknown error"}${where}`,
+  }
+}
+
+function ImportTubeForm({ dialog, tree, close }: BodyProps) {
+  const { pending, error, run } = useServerAction()
+  const { expand } = useExpandedFolders()
+  const router = useRouter()
+  const [file, setFile] = React.useState<ImportFile | null>(null)
+  const [name, setName] = React.useState("")
+  const [includeItems, setIncludeItems] = React.useState(true)
+  const fileRef = React.useRef<HTMLInputElement>(null)
+  if (dialog.kind !== "importTube") return null
+  const options = flattenFolders(tree)
+  const data = file?.ok ? file.data : null
+  const itemCount = data?.items?.length ?? 0
+
+  async function onFile(event: React.ChangeEvent<HTMLInputElement>) {
+    const chosen = event.target.files?.[0]
+    event.target.value = ""
+    if (!chosen) return
+    const parsed = parseExportFile(chosen.name, await chosen.text())
+    setFile(parsed)
+    if (parsed.ok) setName(parsed.data.tube.name)
+  }
+
+  function onSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!data) return
+    const form = new FormData(event.currentTarget)
+    const target = field(form, "folder")
+    const folderId = target && target !== ROOT ? target : null
+    run(
+      () =>
+        importTubeAction({
+          data,
+          name: name.trim() || data.tube.name,
+          folderId,
+          includeItems: includeItems && itemCount > 0,
+        }),
+      ({ tube, items, skippedNextTubes }) => {
+        if (tube.folderId) expand([tube.folderId])
+        toast.success(
+          `Tube “${tube.name}” imported with ${items} item${items === 1 ? "" : "s"}`
+        )
+        if (skippedNextTubes.length > 0) {
+          toast.warning(
+            `Hand-off target${skippedNextTubes.length === 1 ? "" : "s"} not found here, not linked: ` +
+              skippedNextTubes.map((t) => t.name || t.id).join(", ")
+          )
+        }
+        close()
+        router.push(`/dashboard/tubes/${tube.id}`)
+      }
+    )
+  }
+
+  return (
+    <form onSubmit={onSubmit} className="grid gap-4" noValidate>
+      <DialogHeader>
+        <DialogTitle>Import tube</DialogTitle>
+        <DialogDescription>
+          Creates a new tube from a <code>.tube.json</code> file made with{" "}
+          <strong>Export</strong>: settings, instructions, memory and items
+          (status, results and errors included).
+        </DialogDescription>
+      </DialogHeader>
+      <FieldGroup>
+        <Field data-invalid={(file && !file.ok) || undefined}>
+          <FieldLabel htmlFor="import-tube-file">Export file</FieldLabel>
+          <div className="flex items-center gap-2">
+            <input
+              ref={fileRef}
+              id="import-tube-file"
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={onFile}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => fileRef.current?.click()}
+              disabled={pending}
+            >
+              <FileUpIcon data-icon="inline-start" />
+              Choose file
+            </Button>
+            {file && (
+              <span className="min-w-0 truncate text-xs text-muted-foreground">
+                {file.name}
+              </span>
+            )}
+          </div>
+          {file && !file.ok ? (
+            <FieldError>{file.error}</FieldError>
+          ) : data ? (
+            <FieldDescription>
+              {data.items === null
+                ? "Settings only (exported without items)"
+                : `${itemCount} item${itemCount === 1 ? "" : "s"}`}
+              {data.tube.memory.length > 0 &&
+                `, ${data.tube.memory.length} memory block${data.tube.memory.length === 1 ? "" : "s"}`}
+              {data.tube.schemaDefinition && ", JSON schema"}
+              {data.tube.instructions && ", instructions"}
+            </FieldDescription>
+          ) : null}
+        </Field>
+        {data && (
+          <>
+            <Field>
+              <FieldLabel htmlFor="import-tube-name">Name</FieldLabel>
+              <Input
+                id="import-tube-name"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                maxLength={200}
+                aria-invalid={error?.code === "validation_error" || undefined}
+              />
+            </Field>
+            {options.length > 0 && (
+              <Field>
+                <FieldLabel htmlFor="import-tube-folder">Folder</FieldLabel>
+                <NativeSelect
+                  id="import-tube-folder"
+                  name="folder"
+                  className="w-full"
+                  defaultValue={dialog.folderId ?? ROOT}
+                >
+                  <NativeSelectOption value={ROOT}>
+                    None (top level)
+                  </NativeSelectOption>
+                  {options.map((o) => (
+                    <NativeSelectOption key={o.id} value={o.id}>
+                      {`${"  ".repeat(o.depth)}${o.name}`}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+            )}
+            {itemCount > 0 && (
+              <Field orientation="horizontal">
+                <Switch
+                  id="import-tube-items"
+                  checked={includeItems}
+                  onCheckedChange={(checked) => setIncludeItems(checked)}
+                />
+                <FieldLabel htmlFor="import-tube-items">
+                  Import items
+                  <FieldDescription>
+                    Items keep their status, result and timestamps; items that
+                    were processing come back as pending. History is not
+                    included.
+                  </FieldDescription>
+                </FieldLabel>
+              </Field>
+            )}
+          </>
+        )}
+      </FieldGroup>
+      <ActionError error={error} />
+      <DialogFooter>
+        <DialogClose render={<Button type="button" variant="outline" />}>
+          Cancel
+        </DialogClose>
+        <Button type="submit" disabled={pending || !data}>
+          {pending ? "Importing…" : "Import tube"}
+        </Button>
+      </DialogFooter>
     </form>
   )
 }

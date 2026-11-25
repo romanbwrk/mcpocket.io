@@ -5,6 +5,7 @@ import {
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
   CopyIcon,
+  FileUpIcon,
   FolderIcon,
   FolderInputIcon,
   FolderOpenIcon,
@@ -98,6 +99,14 @@ export function FolderTree() {
           onClick={() => openDialog({ kind: "createFolder", parentId: null })}
         >
           <FolderPlusIcon />
+        </SidebarGroupAction>
+        <SidebarGroupAction
+          className="static"
+          title="Import tube"
+          aria-label="Import tube from an export file"
+          onClick={() => openDialog({ kind: "importTube", folderId: null })}
+        >
+          <FileUpIcon />
         </SidebarGroupAction>
       </div>
       <SidebarGroupContent>
@@ -216,6 +225,13 @@ function FolderNode({
               }
             >
               <InboxIcon /> New tube
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() =>
+                openDialog({ kind: "importTube", folderId: folder.id })
+              }
+            >
+              <FileUpIcon /> Import tube
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem

@@ -351,3 +351,171 @@ describe("tube clone", () => {
     )
   })
 })
+
+describe("tube export / import", () => {
+  it("round-trips settings, context and items with their state", async () => {
+    const next = await services.tubes.create({ name: "next" })
+    const source = await services.tubes.create({
+      name: "Leads",
+      description: "inbound",
+      schemaDefinition: PERSON,
+      retryPolicy: { maxAttempts: 7 },
+      leaseSeconds: 120,
+      nextTubeIds: [next.id],
+      instructions: "Be nice",
+    })
+    await services.tubes.addMemory(source.id, { text: "remember me" })
+    const done = (
+      await services.items.push(source.id, {
+        payload: { name: "Ada" },
+        priority: 3,
+        tags: ["vip"],
+        metadata: { m: 1 },
+        idempotencyKey: "k1",
+      })
+    ).item
+    await services.items.update(done.id, {
+      status: "completed",
+      result: { ok: true },
+    })
+    await services.items.push(source.id, { payload: { name: "Alan" } })
+    const gone = (
+      await services.items.push(source.id, { payload: { name: "X" } })
+    ).item
+    await services.items.delete(gone.id)
+
+    const data = JSON.parse(
+      JSON.stringify(await services.tubes.export(source.id))
+    )
+    expect(data).toMatchObject({
+      format: "mcpocket.tube",
+      version: 1,
+      tube: {
+        name: "Leads",
+        nextTubes: [{ id: next.id, name: "next" }],
+        memory: [{ text: "remember me" }],
+      },
+    })
+    expect(data.items).toHaveLength(2)
+
+    const folder = await services.folders.create({ name: "dst" })
+    const { tube, items, skippedNextTubes } = await services.tubes.import({
+      data,
+      folderId: folder.id,
+      name: "Leads 2",
+    })
+    expect(items).toBe(2)
+    expect(skippedNextTubes).toEqual([])
+    expect(tube).toMatchObject({
+      folderId: folder.id,
+      name: "Leads 2",
+      description: "inbound",
+      enabled: true,
+      schemaDefinition: PERSON,
+      retryPolicy: { maxAttempts: 7 },
+      leaseSeconds: 120,
+      nextTubeIds: [next.id],
+      instructions: "Be nice",
+      memory: [expect.objectContaining({ text: "remember me" })],
+    })
+    expect(tube.memory?.[0].id).not.toBe(
+      (await services.tubes.get(source.id)).memory?.[0].id
+    )
+
+    const imported = (await services.items.list(tube.id)).data
+    expect(imported).toHaveLength(2)
+    expect(imported[0]).toMatchObject({
+      status: "completed",
+      payload: { name: "Ada" },
+      result: { ok: true },
+      priority: 3,
+      tags: ["vip"],
+      metadata: { m: 1 },
+      idempotencyKey: "k1",
+      createdAt: done.createdAt,
+    })
+    expect(imported[0].id).not.toBe(done.id)
+    const history = await services.items.history(imported[0].id)
+    expect(history.data).toEqual([
+      expect.objectContaining({
+        action: "created",
+        oldValue: { importedFrom: done.id },
+      }),
+    ])
+  })
+
+  it("exports settings only and imports without items on request", async () => {
+    const source = await services.tubes.create({ name: "s" })
+    await services.items.push(source.id, { payload: { n: 1 } })
+    const settingsOnly = await services.tubes.export(source.id, {
+      includeItems: false,
+    })
+    expect(settingsOnly.items).toBeNull()
+    const full = await services.tubes.export(source.id)
+    const { tube, items } = await services.tubes.import({
+      data: full,
+      includeItems: false,
+    })
+    expect(items).toBe(0)
+    expect(tube).toMatchObject({ name: "s", folderId: null })
+    expect((await services.items.list(tube.id)).page.total).toBe(0)
+  })
+
+  it("requeues processing items and drops unknown hand-off targets", async () => {
+    const missing = crypto.randomUUID()
+    const { tube, skippedNextTubes } = await services.tubes.import({
+      data: {
+        format: "mcpocket.tube",
+        version: 1,
+        tube: { name: "t", nextTubes: [{ id: missing, name: "gone" }] },
+        items: [{ status: "processing", payload: { a: 1 }, attempts: 2 }],
+      },
+    })
+    expect(skippedNextTubes).toEqual([{ id: missing, name: "gone" }])
+    expect(tube.nextTubeIds).toBeUndefined()
+    const [item] = (await services.items.list(tube.id)).data
+    expect(item).toMatchObject({
+      status: "pending",
+      attempts: 2,
+      assignedAgent: null,
+      leaseExpiresAt: null,
+    })
+  })
+
+  it("rejects invalid documents without creating anything", async () => {
+    const base = { format: "mcpocket.tube", version: 1 }
+    await expect(
+      services.tubes.import({
+        data: { ...base, version: 2, tube: { name: "t" } },
+      })
+    ).rejects.toThrow(ZodError)
+    await expect(
+      services.tubes.import({
+        data: {
+          ...base,
+          tube: { name: "t", schemaDefinition: PERSON },
+          items: [{ payload: { age: 3 } }],
+        },
+      })
+    ).rejects.toThrow(ValidationError)
+    await expect(
+      services.tubes.import({
+        data: {
+          ...base,
+          tube: { name: "t" },
+          items: [
+            { payload: {}, idempotencyKey: "k" },
+            { payload: {}, idempotencyKey: "k" },
+          ],
+        },
+      })
+    ).rejects.toThrow(ValidationError)
+    await expect(
+      services.tubes.import({
+        data: { ...base, tube: { name: "t" } },
+        folderId: crypto.randomUUID(),
+      })
+    ).rejects.toThrow(NotFoundError)
+    expect((await services.tubes.list()).page.total).toBe(0)
+  })
+})

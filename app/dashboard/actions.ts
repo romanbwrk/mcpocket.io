@@ -16,7 +16,11 @@ import type {
   RequeueAllResult,
 } from "@mcpocket/core/services/items"
 import { normalizeError } from "@mcpocket/core/services/errors"
-import type { CloneTubeResult } from "@mcpocket/core/services/tubes"
+import type { TubeExport } from "@mcpocket/core/domain/tube-export"
+import type {
+  CloneTubeResult,
+  ImportTubeResult,
+} from "@mcpocket/core/services/tubes"
 
 /**
  * Dashboard server actions. Each one verifies the admin session (redirects
@@ -198,4 +202,24 @@ export async function cloneTubeAction(
   input: unknown
 ): Promise<ActionResult<CloneTubeResult>> {
   return run((s) => s.tubes.clone(id, input))
+}
+
+/** Tube export document (settings, context, items) — see `tubes.export`. */
+export async function exportTubeAction(
+  id: string,
+  input: unknown = {}
+): Promise<ActionResult<TubeExport>> {
+  const services = await getUserServices()
+  try {
+    return { ok: true, data: await services.tubes.export(id, input) }
+  } catch (error) {
+    return { ok: false, error: normalizeError(error) }
+  }
+}
+
+/** `{ data, name?, folderId?, includeItems? }` — see `tubes.import`. */
+export async function importTubeAction(
+  input: unknown
+): Promise<ActionResult<ImportTubeResult>> {
+  return run((s) => s.tubes.import(input))
 }

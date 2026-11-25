@@ -2,7 +2,10 @@ import { z } from "zod"
 
 import type { Actor } from "../domain/actor"
 import { ConflictError, NotFoundError, ValidationError } from "../domain/errors"
-import { assertValidJsonSchema } from "../domain/json-schema"
+import {
+  assertValidJsonSchema,
+  validateJsonSchema,
+} from "../domain/json-schema"
 import {
   RetryPolicyInputSchema,
   type RetryPolicy,
@@ -18,8 +21,16 @@ import {
   TubeSchema,
   type ItemStatus,
   type Tube,
+  type Item,
   type TubeMemoryBlock,
 } from "../domain/schemas"
+import {
+  TUBE_EXPORT_FORMAT,
+  TUBE_EXPORT_VERSION,
+  TubeExportSchema,
+  type ExportedItem,
+  type TubeExport,
+} from "../domain/tube-export"
 import type { Patch, Repositories } from "../storage"
 
 import { createAccessControl } from "./access"
@@ -128,6 +139,40 @@ export type CloneTubeInput = z.input<typeof CloneTubeInputSchema>
 
 export type CloneTubeResult = { tube: Tube; items: number }
 
+/** Max REST request body of `POST /api/tubes/import` (the dashboard allows 25 MB too). */
+export const MAX_TUBE_IMPORT_BYTES = 25 * 1024 * 1024
+
+/** `tubes.export` options. */
+export const ExportTubeInputSchema = z.strictObject({
+  /** Include every non-deleted item. Default true. */
+  includeItems: z
+    .union([z.boolean(), z.enum(["true", "false", "1", "0"])])
+    .transform((v) => v === true || v === "true" || v === "1")
+    .default(true),
+})
+export type ExportTubeInput = z.input<typeof ExportTubeInputSchema>
+
+/**
+ * `tubes.import` body: a tube export document (`data`, see
+ * `domain/tube-export.ts`) plus where to put it. Omitted `name` → the
+ * exported name; `folderId` defaults to the top level. `includeItems: false`
+ * imports only the settings, instructions and memory.
+ */
+export const ImportTubeInputSchema = z.strictObject({
+  data: TubeExportSchema,
+  name: NameSchema.optional(),
+  folderId: FolderRefSchema.default(null),
+  includeItems: z.boolean().default(true),
+})
+export type ImportTubeInput = z.input<typeof ImportTubeInputSchema>
+
+export type ImportTubeResult = {
+  tube: Tube
+  items: number
+  /** Exported hand-off targets that do not exist here (not linked). */
+  skippedNextTubes: { id: string; name: string }[]
+}
+
 /** `add_tube_memory` / `update_tube_memory` body. */
 export const TubeMemoryInputSchema = z.strictObject({
   text: TubeMemoryTextSchema,
@@ -158,6 +203,92 @@ function compactRetryPolicy(
   return entries.length > 0
     ? (Object.fromEntries(entries) as RetryPolicy)
     : undefined
+}
+
+/** Stored item → export entry (no ids of this instance besides `id`). */
+function exportItem(item: Item): ExportedItem {
+  return {
+    id: item.id,
+    status: item.status,
+    payload: item.payload,
+    ...(item.result !== undefined && { result: item.result }),
+    ...(item.lastError && { lastError: item.lastError }),
+    metadata: item.metadata,
+    tags: item.tags,
+    priority: item.priority,
+    attempts: item.attempts,
+    ...(item.retryAt && { retryAt: item.retryAt }),
+    ...(item.idempotencyKey !== undefined && {
+      idempotencyKey: item.idempotencyKey,
+    }),
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    ...(item.completedAt && { completedAt: item.completedAt }),
+  }
+}
+
+/** Export entry → new item of `tubeId` (`processing` → `pending`). */
+function importedItem(
+  entry: ExportedItem,
+  tubeId: string,
+  id: string,
+  ts: string
+): Item {
+  const status = entry.status === "processing" ? "pending" : entry.status
+  const createdAt = entry.createdAt ?? ts
+  return {
+    id,
+    tubeId,
+    status,
+    payload: entry.payload,
+    ...(entry.result !== undefined && { result: entry.result }),
+    ...(entry.lastError && { lastError: entry.lastError }),
+    metadata: entry.metadata,
+    tags: [...new Set(entry.tags)],
+    priority: entry.priority,
+    assignedAgent: null,
+    leaseExpiresAt: null,
+    attempts: entry.attempts,
+    ...(status === "retry" && entry.retryAt && { retryAt: entry.retryAt }),
+    ...(entry.idempotencyKey !== undefined && {
+      idempotencyKey: entry.idempotencyKey,
+    }),
+    createdAt,
+    updatedAt: entry.updatedAt ?? createdAt,
+    ...(entry.completedAt &&
+      status === "completed" && { completedAt: entry.completedAt }),
+  }
+}
+
+/** Payloads match the schema; idempotency keys are unique. */
+function assertImportItems(
+  schema: Record<string, unknown> | undefined,
+  entries: ExportedItem[]
+) {
+  const keys = new Set<string>()
+  for (const [index, entry] of entries.entries()) {
+    if (schema) {
+      const issues = validateJsonSchema(schema, entry.payload)
+      if (issues.length > 0) {
+        throw new ValidationError(
+          `Item ${index + 1} does not match the tube schema`,
+          issues.map((i) => ({
+            ...i,
+            path: `items[${index}].payload${i.path}`,
+          }))
+        )
+      }
+    }
+    if (entry.idempotencyKey !== undefined) {
+      if (keys.has(entry.idempotencyKey)) {
+        throw new ValidationError(
+          `Item ${index + 1} repeats idempotency key "${entry.idempotencyKey}"`,
+          { index, idempotencyKey: entry.idempotencyKey }
+        )
+      }
+      keys.add(entry.idempotencyKey)
+    }
+  }
 }
 
 export type TubeService = ReturnType<typeof createTubeService>
@@ -465,6 +596,143 @@ export function createTubeService(ctx: ServiceContext, actor: Actor) {
           }
         }
         return { tube, items }
+      })
+    },
+
+    /**
+     * Portable snapshot of a tube: settings, instructions, memory and (by
+     * default) every non-deleted item with its state. Needs `read`.
+     */
+    async export(id: string, input: unknown = {}): Promise<TubeExport> {
+      IdSchema.parse(id)
+      const { includeItems } = ExportTubeInputSchema.parse(input)
+      const tube = await service.get(id)
+      const scope = await ac.view()
+      const nextTubes = await Promise.all(
+        (tube.nextTubeIds ?? []).map(async (nextId) => {
+          const next = await storage.tubes.get(nextId)
+          // Names of tubes outside the caller's scope are not revealed.
+          const name = next && scope.canAccessTube(next) ? next.name : ""
+          return { id: nextId, name }
+        })
+      )
+      const items = includeItems
+        ? (await storage.items.list({ tubeId: id })).map(exportItem)
+        : null
+      return {
+        format: TUBE_EXPORT_FORMAT,
+        version: TUBE_EXPORT_VERSION,
+        exportedAt: now(),
+        tube: {
+          id: tube.id,
+          name: tube.name,
+          ...(tube.description !== undefined && {
+            description: tube.description,
+          }),
+          enabled: tube.enabled,
+          ...(tube.schemaDefinition !== undefined && {
+            schemaDefinition: tube.schemaDefinition,
+          }),
+          ...(tube.retryPolicy && { retryPolicy: tube.retryPolicy }),
+          ...(tube.leaseSeconds !== undefined && {
+            leaseSeconds: tube.leaseSeconds,
+          }),
+          ...(tube.instructions !== undefined && {
+            instructions: tube.instructions,
+          }),
+          memory: (tube.memory ?? []).map(({ text, createdAt, updatedAt }) => ({
+            text,
+            createdAt,
+            updatedAt,
+          })),
+          nextTubes,
+        },
+        items,
+      }
+    },
+
+    /**
+     * Creates a new tube from an export document (see
+     * `ImportTubeInputSchema`), in one transaction. Items keep their status,
+     * result, last error, attempts and timestamps; `processing` items come
+     * back as `pending` (leases are not carried over). Every payload is
+     * checked against the imported schema and idempotency keys must be
+     * unique. Each item gets a `created` history event noting its source id.
+     */
+    async import(input: unknown): Promise<ImportTubeResult> {
+      const parsed = ImportTubeInputSchema.parse(input)
+      const { data, folderId } = parsed
+      const source = data.tube
+      const entries = parsed.includeItems ? (data.items ?? []) : []
+      if (source.schemaDefinition)
+        assertValidJsonSchema(source.schemaDefinition)
+      assertImportItems(source.schemaDefinition, entries)
+      ac.require("structure:manage")
+      if (entries.length > 0) ac.require("items:push")
+
+      return transact(ctx, async (repos) => {
+        await requireFolder(repos, folderId)
+        const scope = await ac.view(repos)
+        ac.assertFolderWritable(scope, folderId)
+
+        const nextTubeIds: string[] = []
+        const skippedNextTubes: ImportTubeResult["skippedNextTubes"] = []
+        for (const next of source.nextTubes) {
+          const target = await repos.tubes.get(next.id)
+          if (target && scope.canAccessTube(target)) nextTubeIds.push(next.id)
+          else skippedNextTubes.push(next)
+        }
+
+        const ts = now()
+        const retryPolicy = compactRetryPolicy(source.retryPolicy)
+        const tube = await repos.tubes.create({
+          id: ctx.newId(),
+          folderId,
+          name: parsed.name ?? source.name,
+          ...(source.description !== undefined && {
+            description: source.description,
+          }),
+          enabled: source.enabled,
+          ...(source.schemaDefinition !== undefined && {
+            schemaDefinition: source.schemaDefinition,
+          }),
+          ...(retryPolicy && { retryPolicy }),
+          ...(source.leaseSeconds !== undefined && {
+            leaseSeconds: source.leaseSeconds,
+          }),
+          ...(nextTubeIds.length > 0 && { nextTubeIds }),
+          ...(source.instructions?.trim() && {
+            instructions: source.instructions,
+          }),
+          ...(source.memory.length > 0 && {
+            memory: source.memory.map((block) => ({
+              id: ctx.newId(),
+              text: block.text,
+              createdAt: block.createdAt ?? ts,
+              updatedAt: block.updatedAt ?? block.createdAt ?? ts,
+            })),
+          }),
+          createdAt: ts,
+          updatedAt: ts,
+        })
+        emit(ctx, tubeEvent(actor, "tube.created", tube, ts))
+
+        for (const entry of entries) {
+          const item = await repos.items.create(
+            importedItem(entry, tube.id, ctx.newId(), ts)
+          )
+          await recordHistory(ctx, repos, actor, {
+            itemId: item.id,
+            action: "created",
+            oldValue: entry.id
+              ? { importedFrom: entry.id }
+              : { imported: true },
+            newValue: item,
+            at: ts,
+          })
+          emit(ctx, itemEvent(actor, "created", null, item))
+        }
+        return { tube, items: entries.length, skippedNextTubes }
       })
     },
 

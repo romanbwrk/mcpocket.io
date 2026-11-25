@@ -11,6 +11,7 @@ import Link from "next/link"
 import { notFound } from "next/navigation"
 
 import { CloneTubeButton } from "@/components/dashboard/clone-tube-button"
+import { ExportTubeButton } from "@/components/dashboard/export-tube-button"
 import { ImportItemsDialog } from "@/components/dashboard/import-items-dialog"
 import { ResetTubeButton } from "@/components/dashboard/reset-tube-button"
 import { ShareLinkButton } from "@/components/dashboard/share-link-button"
@@ -68,7 +69,7 @@ const tabHref = (tubeId: string, tab: TubeTab) =>
 
 /**
  * Shared header of the tube pages: breadcrumb, name, actions (MCP, import,
- * reset, clone, settings) and the Items / Preview / Media tabs.
+ * reset, clone, export, settings) and the Items / Preview / Media tabs.
  */
 export async function TubeHeader({
   services,
@@ -148,6 +149,7 @@ export async function TubeHeader({
               enabled: tube.enabled,
             }}
           />
+          <ExportTubeButton tubeId={tube.id} />
           <TubeSettingsDialog
             tube={{
               id: tube.id,
