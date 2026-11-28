@@ -10,6 +10,7 @@
     "./storage": "./src/storage/index.ts",
     "./mcp/tools": "./src/mcp/tools/index.ts",
     "./media": "./src/media/index.ts",
+    "./ai/providers": "./src/ai/providers/index.ts",
     "./package.json": "./package.json",
     "./*": "./src/*.ts"
   },

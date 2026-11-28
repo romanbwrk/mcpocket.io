@@ -35,7 +35,7 @@ export const MCP_RESOURCES = {
     uri: MCP_RESOURCE_URIS.folderTree,
     title: "Folder tree",
     description:
-      "The complete folder hierarchy with the tubes in each folder, plus the top-level tubes that have no folder: { data: FolderTreeNode[], rootTubes: Tube[] } (node = Folder & { children, tubes }).",
+      "The complete folder hierarchy with the tubes and AI endpoints in each folder, plus the top-level ones that have no folder: { data: FolderTreeNode[], rootTubes: Tube[], rootEndpoints: AiEndpoint[] } (node = Folder & { children, tubes, endpoints }).",
     mimeType: "application/json",
   },
   system: {
@@ -130,8 +130,8 @@ export function registerMcpResources(
     MCP_RESOURCES.folderTree.uri,
     meta(MCP_RESOURCES.folderTree),
     read(async (s) => {
-      const { folders, tubes } = await s.folders.hierarchy()
-      return { data: folders, rootTubes: tubes }
+      const { folders, tubes, endpoints } = await s.folders.hierarchy()
+      return { data: folders, rootTubes: tubes, rootEndpoints: endpoints }
     })
   )
 

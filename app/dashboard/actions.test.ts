@@ -13,17 +13,27 @@ import { cookieJar, nextCacheMock, RedirectError } from "@/lib/auth/test-utils"
 import type { ActionResult } from "@/lib/dashboard/explorer"
 import { getServices } from "@mcpocket/core/services"
 import { resetStorageSingleton } from "@mcpocket/core/storage"
+import {
+  mockChatCompletion,
+  startMockProvider,
+} from "@mcpocket/core/ai/testing/mock-provider"
 
 import {
+  createEndpointAction,
   createFolderAction,
   createTubeAction,
+  deleteEndpointAction,
   deleteFolderAction,
   deleteItemAction,
   deleteTubeAction,
+  listAiConnectionOptionsAction,
+  moveEndpointAction,
   moveFolderAction,
   moveTubeAction,
   reassignItemAction,
+  runEndpointAction,
   updateItemAction,
+  updateEndpointAction,
   updateFolderAction,
   updateTubeAction,
 } from "./actions"
@@ -250,5 +260,255 @@ describe("dashboard server actions", () => {
       ["updated", "user:boss"],
       ["created", "system:test"],
     ])
+  })
+
+  it("AI endpoints: create, configure (schema errors per field), move, delete, recursive folder delete", async () => {
+    vi.stubEnv("MCPOCKET_ENCRYPTION_KEY", "dashboard-test-encryption-secret")
+    login()
+    const system = await getServices({ kind: "system", id: "test" })
+    expect(ok(await listAiConnectionOptionsAction())).toEqual([])
+    const connection = await system.aiConnections.create({
+      name: "Local",
+      baseUrl: "http://localhost:11434/v1",
+    })
+    expect(ok(await listAiConnectionOptionsAction())).toEqual([
+      { id: connection.id, name: "Local", adapter: "openai-compatible" },
+    ])
+
+    const folder = ok(await createFolderAction({ name: "AI" }))
+    const endpoint = ok(
+      await createEndpointAction({
+        folderId: folder.id,
+        name: "Summarize ticket",
+        connectionId: connection.id,
+        model: "llama3",
+      })
+    )
+    expect(endpoint).toMatchObject({
+      slug: "summarize-ticket",
+      folderId: folder.id,
+    })
+    expect(nextCacheMock.revalidatePath).toHaveBeenCalledWith(
+      "/dashboard",
+      "layout"
+    )
+
+    const updated = ok(
+      await updateEndpointAction(endpoint.id, {
+        systemPrompt: "Summarize.",
+        params: { temperature: 0.3 },
+        inputSchema: { type: "object", required: ["text"] },
+        pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+      })
+    )
+    expect(updated).toMatchObject({
+      systemPrompt: "Summarize.",
+      params: { temperature: 0.3 },
+      pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+    })
+
+    const textFormats = ok(
+      await updateEndpointAction(endpoint.id, {
+        inputFormat: "text",
+        inputSchema: null,
+        outputFormat: "text",
+      })
+    )
+    expect(textFormats).toMatchObject({
+      inputFormat: "text",
+      outputFormat: "text",
+    })
+    expect(textFormats).not.toHaveProperty("inputSchema")
+    const schemaOnText = await updateEndpointAction(endpoint.id, {
+      outputFormat: "text",
+      outputSchema: { type: "object" },
+    })
+    expect(schemaOnText).toMatchObject({
+      ok: false,
+      error: {
+        code: "validation_error",
+        details: [expect.objectContaining({ path: "outputSchema" })],
+      },
+    })
+
+    const invalid = await updateEndpointAction(endpoint.id, {
+      outputSchema: { type: "not-a-type" },
+    })
+    expect(invalid).toMatchObject({
+      ok: false,
+      error: { code: "validation_error" },
+    })
+    if (!invalid.ok) {
+      expect(invalid.error.details).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: expect.stringMatching(/^outputSchema/),
+          }),
+        ])
+      )
+    }
+    const unknownConnection = await updateEndpointAction(endpoint.id, {
+      connectionId: "00000000-0000-4000-8000-000000000000",
+    })
+    expect(unknownConnection).toMatchObject({
+      ok: false,
+      error: { code: "validation_error" },
+    })
+
+    const moved = ok(await moveEndpointAction(endpoint.id, null))
+    expect(moved.folderId).toBeNull()
+    ok(await moveEndpointAction(endpoint.id, folder.id))
+
+    // The folder is not empty because of the endpoint, until deleted recursively.
+    const notEmpty = await deleteFolderAction(folder.id)
+    expect(notEmpty).toMatchObject({
+      ok: false,
+      error: { code: "conflict", details: { endpoints: 1 } },
+    })
+    ok(await deleteFolderAction(folder.id, { recursive: true }))
+    expect((await system.aiEndpoints.list()).page.total).toBe(0)
+
+    const other = ok(
+      await createEndpointAction({
+        name: "Other",
+        connectionId: connection.id,
+        model: "llama3",
+      })
+    )
+    expect(ok(await deleteEndpointAction(other.id))).toEqual({ id: other.id })
+    expect(await deleteEndpointAction(other.id)).toMatchObject({
+      ok: false,
+      error: { code: "not_found" },
+    })
+  })
+  it("playground: runs the saved endpoint and records every run", async () => {
+    vi.stubEnv("MCPOCKET_ENCRYPTION_KEY", "dashboard-test-encryption-secret")
+    login()
+    const provider = await startMockProvider()
+    try {
+      const system = await getServices({ kind: "system", id: "test" })
+      const connection = await system.aiConnections.create({
+        name: "Mock",
+        baseUrl: provider.baseUrl,
+        apiKey: "sk-test",
+      })
+      const endpoint = ok(
+        await createEndpointAction({
+          name: "Score",
+          connectionId: connection.id,
+          model: "openai/gpt-4o-mini",
+          inputSchema: {
+            type: "object",
+            required: ["text"],
+            properties: { text: { type: "string" } },
+          },
+          outputSchema: {
+            type: "object",
+            required: ["score"],
+            properties: { score: { type: "number" } },
+          },
+          pricing: { inputPerMillion: 1, outputPerMillion: 2 },
+        })
+      )
+      provider.respond = () => ({
+        body: mockChatCompletion(JSON.stringify({ score: 0.5 })),
+      })
+
+      const success = ok(await runEndpointAction(endpoint.id, { text: "hi" }))
+      expect(success).toMatchObject({
+        status: "succeeded",
+        outcome: {
+          endpointId: endpoint.id,
+          result: { score: 0.5 },
+          usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+          costSource: "pricing",
+        },
+      })
+
+      // Invalid input: recorded, no provider call, issues + execution returned.
+      const calls = provider.requests.length
+      const invalid = ok(await runEndpointAction(endpoint.id, { text: 1 }))
+      expect(provider.requests.length).toBe(calls)
+      expect(invalid).toMatchObject({
+        status: "failed",
+        error: {
+          code: "validation_error",
+          details: {
+            issues: [expect.objectContaining({ path: "input/text" })],
+          },
+        },
+        execution: { status: "failed", error: { kind: "invalid_input" } },
+      })
+
+      // Output not matching the output schema.
+      provider.respond = () => ({
+        body: mockChatCompletion(JSON.stringify({ score: "high" })),
+      })
+      const badOutput = ok(await runEndpointAction(endpoint.id, { text: "x" }))
+      expect(badOutput).toMatchObject({
+        status: "failed",
+        error: { code: "provider_error", details: { kind: "invalid_output" } },
+        execution: { usage: { totalTokens: 15 } },
+      })
+
+      // Provider error.
+      provider.respond = () => ({
+        status: 401,
+        body: { error: { message: "bad key" } },
+      })
+      const failed = ok(await runEndpointAction(endpoint.id, { text: "x" }))
+      expect(failed).toMatchObject({
+        status: "failed",
+        error: {
+          code: "provider_error",
+          details: { kind: "http", status: 401 },
+        },
+      })
+
+      const history = await system.aiExecutions.list({
+        endpointId: endpoint.id,
+      })
+      expect(history.page.total).toBe(4)
+      expect(history.data[0].actor).toBe("user:boss")
+      if (failed.status === "failed") {
+        expect(history.data[0].id).toBe(failed.executionId)
+      }
+
+      // Text in / text out: a string is sent as-is, anything else is invalid.
+      const text = ok(
+        await createEndpointAction({
+          name: "Echo",
+          connectionId: connection.id,
+          model: "openai/gpt-4o-mini",
+          inputFormat: "text",
+          outputFormat: "text",
+        })
+      )
+      provider.respond = () => ({ body: mockChatCompletion("Hello back\n") })
+      expect(ok(await runEndpointAction(text.id, "hello"))).toMatchObject({
+        status: "succeeded",
+        outcome: { result: "Hello back" },
+      })
+      expect(provider.requests.at(-1)?.body).toMatchObject({
+        messages: [
+          { role: "system", content: expect.stringContaining("plain text") },
+          { role: "user", content: "hello" },
+        ],
+      })
+      expect(
+        ok(await runEndpointAction(text.id, { text: "hello" }))
+      ).toMatchObject({
+        status: "failed",
+        error: { code: "validation_error" },
+        execution: { error: { kind: "invalid_input" } },
+      })
+
+      // Not recorded: unknown endpoint.
+      expect(
+        await runEndpointAction("00000000-0000-4000-8000-000000000000", {})
+      ).toMatchObject({ ok: false, error: { code: "not_found" } })
+    } finally {
+      await provider.close()
+    }
   })
 })

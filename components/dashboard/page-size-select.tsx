@@ -4,19 +4,18 @@ import { useRouter } from "next/navigation"
 import * as React from "react"
 
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
-import {
-  PAGE_SIZES,
-  tubeViewHref,
-  type TubeViewQuery,
-} from "@/lib/dashboard/tube-query"
 
-/** Rows-per-page picker; changes `?limit=` and resets to page 1. */
+/**
+ * Rows-per-page picker of a URL-driven list: each option carries the href of
+ * that page size (built by the list's own query helper, which resets to
+ * page 1).
+ */
 export function PageSizeSelect({
-  pathname,
-  query,
+  value,
+  options,
 }: {
-  pathname: string
-  query: TubeViewQuery
+  value: number
+  options: { size: number; href: string }[]
 }) {
   const router = useRouter()
   const [, startTransition] = React.useTransition()
@@ -25,17 +24,14 @@ export function PageSizeSelect({
       size="sm"
       name="limit"
       aria-label="Rows per page"
-      value={query.limit}
-      onChange={(e) =>
-        startTransition(() =>
-          router.push(
-            tubeViewHref(pathname, query, { limit: Number(e.target.value) }),
-            { scroll: false }
-          )
-        )
-      }
+      value={value}
+      onChange={(e) => {
+        const option = options.find((o) => o.size === Number(e.target.value))
+        if (!option) return
+        startTransition(() => router.push(option.href, { scroll: false }))
+      }}
     >
-      {PAGE_SIZES.map((size) => (
+      {options.map(({ size }) => (
         <NativeSelectOption key={size} value={size}>
           {size} / page
         </NativeSelectOption>

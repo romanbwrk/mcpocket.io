@@ -2,13 +2,17 @@
 
 import {
   BotIcon,
+  CableIcon,
+  HistoryIcon,
   ImageIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
   LogOutIcon,
   PlugIcon,
+  SparklesIcon,
   UserIcon,
   WebhookIcon,
+  type LucideIcon,
 } from "lucide-react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
@@ -25,17 +29,35 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubButton,
+  SidebarMenuSubItem,
   SidebarRail,
   SidebarSeparator,
   useSidebar,
 } from "@/components/ui/sidebar"
 
+import { useExplorer } from "./explorer-dialogs"
 import { FolderTree } from "./folder-tree"
+
+type NavLink = {
+  href: string
+  label: string
+  icon: LucideIcon
+  match: (path: string) => boolean
+  /** Shown only to users who manage access (admin pages). */
+  adminOnly?: boolean
+}
+
+type NavItem = NavLink & { children?: NavLink[] }
+
+const under = (base: string) => (path: string) =>
+  path === base || path.startsWith(`${base}/`)
 
 /**
  * Primary dashboard navigation; `match` decides the active state.
  */
-export const DASHBOARD_NAV = [
+export const DASHBOARD_NAV: NavItem[] = [
   {
     href: "/dashboard",
     label: "Overview",
@@ -68,16 +90,41 @@ export const DASHBOARD_NAV = [
     match: (path: string) => path === "/dashboard/mcp",
   },
   {
+    // AI section (ai-endpoints); the endpoints themselves live in the tree.
+    href: "/dashboard/ai/history",
+    label: "AI",
+    icon: SparklesIcon,
+    match: under("/dashboard/ai"),
+    children: [
+      {
+        href: "/dashboard/ai/history",
+        label: "History",
+        icon: HistoryIcon,
+        match: under("/dashboard/ai/history"),
+      },
+      {
+        href: "/dashboard/ai/connections",
+        label: "Connections",
+        icon: CableIcon,
+        match: under("/dashboard/ai/connections"),
+        adminOnly: true,
+      },
+    ],
+  },
+  {
     href: "/dashboard/webhooks",
     label: "Webhooks",
     icon: WebhookIcon,
     match: (path: string) => path === "/dashboard/webhooks",
   },
-] as const
+]
 
 export function AppSidebar({ username }: { username: string }) {
   const pathname = usePathname()
   const { isMobile, setOpenMobile } = useSidebar()
+  const { permissions } = useExplorer()
+  const visible = (link: NavLink) => !link.adminOnly || permissions.manageAccess
+  const closeMobile = () => isMobile && setOpenMobile(false)
 
   return (
     <Sidebar>
@@ -95,20 +142,35 @@ export function AppSidebar({ username }: { username: string }) {
         <SidebarGroup>
           <SidebarGroupContent>
             <SidebarMenu>
-              {DASHBOARD_NAV.map((item) => (
+              {DASHBOARD_NAV.filter(visible).map((item) => (
                 <SidebarMenuItem key={item.href}>
                   <SidebarMenuButton
-                    isActive={item.match(pathname)}
-                    render={
-                      <Link
-                        href={item.href}
-                        onClick={() => isMobile && setOpenMobile(false)}
-                      />
+                    isActive={
+                      item.match(pathname) &&
+                      !item.children?.some((child) => child.match(pathname))
                     }
+                    render={<Link href={item.href} onClick={closeMobile} />}
                   >
                     <item.icon />
                     <span>{item.label}</span>
                   </SidebarMenuButton>
+                  {item.children && (
+                    <SidebarMenuSub>
+                      {item.children.filter(visible).map((child) => (
+                        <SidebarMenuSubItem key={child.href}>
+                          <SidebarMenuSubButton
+                            isActive={child.match(pathname)}
+                            render={
+                              <Link href={child.href} onClick={closeMobile} />
+                            }
+                          >
+                            <child.icon />
+                            <span>{child.label}</span>
+                          </SidebarMenuSubButton>
+                        </SidebarMenuSubItem>
+                      ))}
+                    </SidebarMenuSub>
+                  )}
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>

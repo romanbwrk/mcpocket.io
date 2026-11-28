@@ -66,7 +66,7 @@ export const folderTools = [
     capability: "structure:manage",
     title: "Delete folder",
     description:
-      "Delete an empty folder. Fails with a conflict if it still contains subfolders or tubes. Returns { deleted: true, id }.",
+      "Delete an empty folder. Fails with a conflict if it still contains subfolders, tubes or endpoints. Returns { deleted: true, id }.",
     input: IdArgSchema,
     annotations: { destructiveHint: true, idempotentHint: false },
     run: async (services, args) => {
@@ -80,12 +80,12 @@ export const folderTools = [
     capability: "read",
     title: "Get folder tree",
     description:
-      "Retrieve the complete folder hierarchy: root folders with nested `children` and the `tubes` each folder directly contains, plus `rootTubes` (tubes without a folder). Returns { data: FolderTreeNode[], rootTubes: Tube[] }.",
+      "Retrieve the complete folder hierarchy: root folders with nested `children` and the `tubes` and AI `endpoints` each folder directly contains, plus `rootTubes` / `rootEndpoints` (those without a folder). Returns { data: FolderTreeNode[], rootTubes: Tube[], rootEndpoints: AiEndpoint[] }.",
     input: z.object({}),
     annotations: { readOnlyHint: true },
     run: async (services) => {
-      const { folders, tubes } = await services.folders.hierarchy()
-      return { data: folders, rootTubes: tubes }
+      const { folders, tubes, endpoints } = await services.folders.hierarchy()
+      return { data: folders, rootTubes: tubes, rootEndpoints: endpoints }
     },
   }),
 ]

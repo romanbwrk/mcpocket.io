@@ -6,12 +6,15 @@ import { apiKeysFromEnv, generateSecret, hashSecretHex } from "../auth/api-keys"
 import {
   AccessScopeSchema,
   isScopeEmpty,
+  makeScope,
   RoleSchema,
+  scopeLeafIds,
   type AccessScope,
   type Role,
 } from "../domain/access"
 import { actorToString, type Actor } from "../domain/actor"
 import { ConflictError, NotFoundError, ValidationError } from "../domain/errors"
+import { LEAF_KIND_META, LEAF_KINDS } from "../domain/leaf-kinds"
 import { PageInputSchema, type PageResult } from "../domain/pagination"
 import {
   AgentIdentitySchema,
@@ -27,6 +30,7 @@ import type { Patch, Repositories } from "../storage"
 import { requireCapability } from "./access"
 import type { ServiceContext } from "./context"
 import { transact } from "./events"
+import { leafOps } from "./leaves"
 
 const DescriptionSchema = z.string().trim().max(500)
 const RateLimitSchema = ApiKeyRecordSchema.shape.rateLimitPerMinute.unwrap()
@@ -200,7 +204,7 @@ export function createApiKeyService(ctx: ServiceContext, actor: Actor) {
     }
     if (isScopeEmpty(scope)) {
       throw new ValidationError(
-        "A scope needs at least one folder or tube (use null for unrestricted)",
+        "A scope needs at least one folder, tube or endpoint (use null for unrestricted)",
         [{ path: "scope", message: "Empty scope" }]
       )
     }
@@ -213,24 +217,32 @@ export function createApiKeyService(ctx: ServiceContext, actor: Actor) {
         })
       }
     }
-    for (const [i, id] of scope.tubeIds.entries()) {
-      if (!(await repos.tubes.get(id))) {
-        details.push({ path: `scope.tubeIds.${i}`, message: "Unknown tube" })
+    for (const kind of LEAF_KINDS) {
+      const { scopeKey, label } = LEAF_KIND_META[kind]
+      for (const [i, id] of scopeLeafIds(scope, kind).entries()) {
+        if (!(await leafOps(kind).get(repos, id))) {
+          details.push({
+            path: `scope.${scopeKey}.${i}`,
+            message: `Unknown ${label}`,
+          })
+        }
       }
     }
     if (details.length > 0) {
       throw new ValidationError(
-        "Scope references unknown folders or tubes",
+        "Scope references unknown folders, tubes or endpoints",
         details
       )
     }
   }
 
   const dedupe = (scope: AccessScope | null): AccessScope | null =>
-    scope && {
-      folderIds: [...new Set(scope.folderIds)],
-      tubeIds: [...new Set(scope.tubeIds)],
-    }
+    scope &&
+    makeScope(
+      Object.fromEntries(
+        Object.entries(scope).map(([key, ids]) => [key, [...new Set(ids)]])
+      )
+    )
 
   const service = {
     /** Env keys first, then managed keys (oldest first). */

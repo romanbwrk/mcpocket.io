@@ -28,7 +28,7 @@ import {
 } from "../domain/schemas"
 import type { Patch, Repositories } from "../storage"
 
-import { buildScopeView, createAccessControl } from "./access"
+import { buildScopeView, createAccessControl, loadScopeInput } from "./access"
 import type { ServiceContext } from "./context"
 import { emit, itemEvent, transact } from "./events"
 import { recordHistory } from "./history"
@@ -307,11 +307,9 @@ export function createProcessingService(ctx: ServiceContext, actor: Actor) {
   ): Promise<boolean> {
     const base = ac.access.handoffAccess
     if (!base || !source?.nextTubeIds?.includes(target.id)) return false
-    const [folders, tubes] = await Promise.all([
-      repos.folders.list(),
-      repos.tubes.list(),
-    ])
-    return buildScopeView(base, folders, tubes).canAccessTube(target)
+    return buildScopeView(base, await loadScopeInput(repos)).canAccessTube(
+      target
+    )
   }
 
   const service = {

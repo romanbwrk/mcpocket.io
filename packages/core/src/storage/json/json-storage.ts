@@ -3,6 +3,9 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import type { z } from "zod"
 
 import {
+  AiConnectionSchema,
+  AiEndpointSchema,
+  AiExecutionSchema,
   ApiKeyRecordSchema,
   AuditEventSchema,
   FolderSchema,
@@ -11,6 +14,9 @@ import {
   TubeSchema,
   WebhookDeliverySchema,
   WebhookSchema,
+  type AiConnection,
+  type AiEndpoint,
+  type AiExecution,
   type ApiKeyRecord,
   type AuditEvent,
   type Dataset,
@@ -21,9 +27,18 @@ import {
   type Webhook,
   type WebhookDelivery,
 } from "../../domain/schemas"
+import {
+  executionSearchNeedle,
+  executionSearchText,
+} from "../../domain/ai-executions"
 import { DuplicateIdError } from "../errors"
 import { Mutex } from "../mutex"
 import type {
+  AiConnectionRepo,
+  AiEndpointQuery,
+  AiEndpointRepo,
+  AiExecutionQuery,
+  AiExecutionRepo,
   ApiKeyRepo,
   AuditQuery,
   AuditRepo,
@@ -75,6 +90,9 @@ type Collections = {
   audit: Map<string, AuditEvent>
   webhooks: Map<string, Webhook>
   webhookDeliveries: Map<string, WebhookDelivery>
+  aiConnections: Map<string, AiConnection>
+  aiEndpoints: Map<string, AiEndpoint>
+  aiExecutions: Map<string, AiExecution>
 }
 
 type TxState = {
@@ -83,7 +101,7 @@ type TxState = {
 }
 
 export type JsonStorageOptions = {
-  /** Directory holding `folders.json`, `tubes.json`, `items.json`, `history.json`, `api-keys.json`, `audit.json`, `webhooks.json`, `webhook-deliveries.json`. */
+  /** Directory holding `folders.json`, `tubes.json`, `items.json`, `history.json`, `api-keys.json`, `audit.json`, `webhooks.json`, `webhook-deliveries.json`, `ai-connections.json`, `ai-endpoints.json`, `ai-executions.json`. */
   dataDir: string
 }
 
@@ -132,6 +150,9 @@ export class JsonStorage implements Storage {
   readonly audit: AuditRepo
   readonly webhooks: WebhookRepo
   readonly webhookDeliveries: WebhookDeliveryRepo
+  readonly aiConnections: AiConnectionRepo
+  readonly aiEndpoints: AiEndpointRepo
+  readonly aiExecutions: AiExecutionRepo
 
   private committed: Collections
   private readonly mutex = new Mutex()
@@ -150,6 +171,9 @@ export class JsonStorage implements Storage {
       audit: toMap(dataset.audit),
       webhooks: toMap(dataset.webhooks),
       webhookDeliveries: toMap(dataset.webhookDeliveries),
+      aiConnections: toMap(dataset.aiConnections),
+      aiEndpoints: toMap(dataset.aiEndpoints),
+      aiExecutions: toMap(dataset.aiExecutions),
     }
 
     this.folders = {
@@ -231,6 +255,47 @@ export class JsonStorage implements Storage {
         paginate(this.selectDeliveries(query), query).map(clone),
       count: async (query: WebhookDeliveryQuery = {}) =>
         this.selectDeliveries(query).length,
+    }
+
+    this.aiConnections = {
+      ...this.crud<AiConnection>("aiConnections", AiConnectionSchema),
+      list: async (query: Page = {}) =>
+        paginate(this.sorted(this.view("aiConnections").values()), query).map(
+          clone
+        ),
+      count: async () => this.view("aiConnections").size,
+    }
+
+    this.aiEndpoints = {
+      ...this.crud<AiEndpoint>("aiEndpoints", AiEndpointSchema),
+      list: async (query: AiEndpointQuery = {}) =>
+        paginate(this.selectEndpoints(query), query).map(clone),
+      count: async (query: AiEndpointQuery = {}) =>
+        this.selectEndpoints(query).length,
+      findBySlug: async (slug) => {
+        for (const endpoint of this.view("aiEndpoints").values()) {
+          if (endpoint.slug === slug) return clone(endpoint)
+        }
+        return null
+      },
+    }
+
+    this.aiExecutions = {
+      ...this.crud<AiExecution>("aiExecutions", AiExecutionSchema),
+      list: async (query: AiExecutionQuery = {}) =>
+        paginate(this.selectExecutions(query), query).map(clone),
+      count: async (query: AiExecutionQuery = {}) =>
+        this.selectExecutions(query).length,
+      deleteByEndpoint: (endpointId) =>
+        this.write((tx) => {
+          const ids = [...this.view("aiExecutions").values()]
+            .filter((e) => e.endpointId === endpointId)
+            .map((e) => e.id)
+          if (ids.length === 0) return 0
+          const map = this.mutable(tx, "aiExecutions")
+          for (const id of ids) map.delete(id)
+          return ids.length
+        }),
     }
   }
 
@@ -328,7 +393,10 @@ export class JsonStorage implements Storage {
       | "items"
       | "apiKeys"
       | "webhooks"
-      | "webhookDeliveries",
+      | "webhookDeliveries"
+      | "aiConnections"
+      | "aiEndpoints"
+      | "aiExecutions",
     schema: z.ZodType<T>
   ) {
     const read = () => this.view(name) as unknown as Map<string, T>
@@ -380,6 +448,39 @@ export class JsonStorage implements Storage {
     return all.filter(
       (t) => query.folderId === undefined || t.folderId === query.folderId
     )
+  }
+
+  private selectEndpoints(query: AiEndpointQuery): AiEndpoint[] {
+    return this.sorted(this.view("aiEndpoints").values()).filter(
+      (e) =>
+        (query.folderId === undefined || e.folderId === query.folderId) &&
+        (query.connectionId === undefined ||
+          e.connectionId === query.connectionId)
+    )
+  }
+
+  private selectExecutions(query: AiExecutionQuery): AiExecution[] {
+    const set = <T extends string>(v: T | T[] | undefined) =>
+      v === undefined ? undefined : new Set<string>(Array.isArray(v) ? v : [v])
+    const endpoints = set(query.endpointId)
+    const statuses = set(query.status)
+    const from = query.from === undefined ? undefined : time(query.from)
+    const to = query.to === undefined ? undefined : time(query.to)
+    const needle = executionSearchNeedle(query.text)
+    // Newest first; reversing before the stable sort makes ties "last created first".
+    return [...this.view("aiExecutions").values()]
+      .reverse()
+      .sort((a, b) => time(b.createdAt) - time(a.createdAt))
+      .filter(
+        (e) =>
+          (endpoints === undefined || endpoints.has(e.endpointId)) &&
+          (statuses === undefined || statuses.has(e.status)) &&
+          (query.actor === undefined || e.actor === query.actor) &&
+          (query.model === undefined || e.model === query.model) &&
+          (from === undefined || time(e.createdAt) >= from) &&
+          (to === undefined || time(e.createdAt) < to) &&
+          (needle === undefined || executionSearchText(e).includes(needle))
+      )
   }
 
   private selectItems(query: ItemQuery): Item[] {

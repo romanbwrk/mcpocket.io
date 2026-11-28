@@ -24,7 +24,17 @@ export type McpToolDefinition = {
    */
   capability?: Capability
   /** Calls application services; the returned object becomes the tool result. */
-  run: (services: Services, args: Record<string, unknown>) => Promise<unknown>
+  run: (
+    services: Services,
+    args: Record<string, unknown>,
+    context?: McpToolContext
+  ) => Promise<unknown>
+}
+
+/** Per-call context of a tool run. */
+export type McpToolContext = {
+  /** Aborted when the client cancels the call or the session closes. */
+  signal?: AbortSignal
 }
 
 export const defineTool = (tool: McpToolDefinition) => tool

@@ -1,10 +1,15 @@
 import { z } from "zod"
 
-import { ADMIN_ACCESS, type Access } from "../domain/access"
+import { ADMIN_ACCESS, makeScope, type Access } from "../domain/access"
 import type { Actor } from "../domain/actor"
 import { ForbiddenError, ValidationError } from "../domain/errors"
 import { IdSchema, type Tube } from "../domain/schemas"
-import { actorAccess, buildScopeView, getServices } from "../services"
+import {
+  actorAccess,
+  buildScopeView,
+  getServices,
+  loadScopeInput,
+} from "../services"
 
 import { MCP_INSTRUCTIONS } from "./server"
 import { mcpTools, type McpToolDefinition } from "./tools"
@@ -42,6 +47,10 @@ export const TUBE_SCOPED_HIDDEN_TOOLS: ReadonlySet<string> = new Set([
   "create_tube",
   "move_tube",
   "delete_tube",
+  // AI endpoints are folder leaves: a tube-bound connection sees none.
+  "list_endpoints",
+  "get_endpoint",
+  "execute_endpoint",
 ])
 
 /** Folder-scoped connections: argument that defaults to the bound folder. */
@@ -64,12 +73,12 @@ export function narrowAccess(
 ): Access {
   const role = !access || access.role === "admin" ? "operator" : access.role
   if (target.kind === "folder") {
-    return { role, scope: { folderIds: [target.id], tubeIds: [] } }
+    return { role, scope: makeScope({ folderIds: [target.id] }) }
   }
   const own = access ?? ADMIN_ACCESS
   return {
     role,
-    scope: { folderIds: [], tubeIds: [target.id] },
+    scope: makeScope({ tubeIds: [target.id] }),
     // Pipeline hand-offs: the key's own reach (never wider than the key).
     handoffAccess: { role: own.role, scope: own.scope },
   }
@@ -99,10 +108,11 @@ function withDefaultArg(
     ...tool,
     description: `${tool.description} ${note}`,
     input: input.extend({ [arg]: (input.shape[arg] as z.ZodType).optional() }),
-    run: (services, args) =>
+    run: (services, args, context) =>
       tool.run(
         services,
-        args[arg] === undefined ? { ...args, [arg]: value } : args
+        args[arg] === undefined ? { ...args, [arg]: value } : args,
+        context
       ),
   }
 }
@@ -113,7 +123,7 @@ function protectFolder(
 ): McpToolDefinition {
   return {
     ...tool,
-    run: (services, args) => {
+    run: (services, args, context) => {
       const moves = tool.name !== "update_folder" || "parentId" in args
       if (args.id === folderId && moves) {
         throw new ForbiddenError(
@@ -121,7 +131,7 @@ function protectFolder(
           { folderId }
         )
       }
-      return tool.run(services, args)
+      return tool.run(services, args, context)
     },
   }
 }
@@ -226,7 +236,7 @@ export function scopedInstructions(
         next +
         current
       : `This connection is bound to the folder "${name}" (id ${target.id}) and everything below it: ` +
-        "other folders and tubes are invisible (ancestor folders appear by name only). " +
+        "other folders, tubes and AI endpoints are invisible (ancestor folders appear by name only). " +
         "create_folder and create_tube place new entries in this folder unless you pass parentId / folderId; " +
         "the bound folder itself cannot be deleted or moved."
   const context =
@@ -253,13 +263,9 @@ export async function resolveConnectionScope(
     name = tube.name
     if (tube.nextTubeIds?.length) {
       // Named in the instructions: targets the key itself can reach.
-      const { storage } = services.ctx
-      const [folders, tubes] = await Promise.all([
-        storage.folders.list(),
-        storage.tubes.list(),
-      ])
-      const view = buildScopeView(actorAccess(actor), folders, tubes)
-      const byId = new Map(tubes.map((t) => [t.id, t]))
+      const input = await loadScopeInput(services.ctx.storage)
+      const view = buildScopeView(actorAccess(actor), input)
+      const byId = new Map(input.leaves.tube.map((t) => [t.id, t]))
       handoff = tube.nextTubeIds
         .map((tid) => byId.get(tid))
         .filter((t) => t !== undefined && view.canAccessTube(t))
@@ -267,12 +273,10 @@ export async function resolveConnectionScope(
     }
   } else {
     const folder = await services.folders.get(id) // 404 unless visible
-    const { storage } = services.ctx
-    const [folders, tubes] = await Promise.all([
-      storage.folders.list(),
-      storage.tubes.list(),
-    ])
-    const view = buildScopeView(actorAccess(actor), folders, tubes)
+    const view = buildScopeView(
+      actorAccess(actor),
+      await loadScopeInput(services.ctx.storage)
+    )
     if (!view.canAccessFolder(folder.id)) {
       throw new ForbiddenError(
         `Folder "${folder.id}" is outside the scope of your API key`,

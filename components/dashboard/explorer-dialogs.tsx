@@ -9,9 +9,11 @@ import {
   cloneTubeAction,
   createFolderAction,
   createTubeAction,
+  deleteEndpointAction,
   deleteFolderAction,
   deleteTubeAction,
   importTubeAction,
+  moveEndpointAction,
   moveFolderAction,
   moveTubeAction,
   updateFolderAction,
@@ -37,11 +39,15 @@ import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
+import { endpointHref } from "@/lib/dashboard/ai-endpoints"
 import {
+  describeContents,
   flattenFolders,
+  type ExplorerEndpoint,
   type ExplorerFolder,
   type ExplorerTube,
 } from "@/lib/dashboard/explorer"
+import type { DashboardPermissions } from "@/lib/dashboard/permissions"
 import type { ShareTarget } from "@/lib/dashboard/share"
 import {
   TubeExportSchema,
@@ -49,6 +55,7 @@ import {
 } from "@mcpocket/core/domain/tube-export"
 
 import { ActionError } from "./action-error"
+import { CreateEndpointForm } from "./endpoint-create-form"
 import { useExpandedFolders } from "./expanded-store"
 import { ShareLinkDialogBody } from "./share-link-dialog"
 import { useServerAction } from "./use-server-action"
@@ -65,11 +72,19 @@ export type ExplorerDialog =
   | { kind: "deleteTube"; tube: ExplorerTube }
   /** Public share link (+ QR code) of a tube or folder. */
   | { kind: "share"; target: ShareTarget }
+  /** AI endpoint (ai-endpoints/07); `folderId` as for `createTube`. */
+  | { kind: "createEndpoint"; folderId: string | null }
+  | { kind: "moveEndpoint"; endpoint: ExplorerEndpoint }
+  | { kind: "deleteEndpoint"; endpoint: ExplorerEndpoint }
 
 type ExplorerContextValue = {
   tree: ExplorerFolder[]
   /** Top-level tubes (no folder). */
   rootTubes: ExplorerTube[]
+  /** Top-level AI endpoints (no folder). */
+  rootEndpoints: ExplorerEndpoint[]
+  /** What the signed-in user may change (controls are hidden otherwise). */
+  permissions: DashboardPermissions
   openDialog: (dialog: ExplorerDialog) => void
 }
 
@@ -85,16 +100,26 @@ export function useExplorer() {
 export function ExplorerProvider({
   tree,
   rootTubes,
+  rootEndpoints,
+  permissions,
   children,
 }: {
   tree: ExplorerFolder[]
   rootTubes: ExplorerTube[]
+  rootEndpoints: ExplorerEndpoint[]
+  permissions: DashboardPermissions
   children: React.ReactNode
 }) {
   const [dialog, setDialog] = React.useState<ExplorerDialog | null>(null)
   const value = React.useMemo(
-    () => ({ tree, rootTubes, openDialog: setDialog }),
-    [tree, rootTubes]
+    () => ({
+      tree,
+      rootTubes,
+      rootEndpoints,
+      permissions,
+      openDialog: setDialog,
+    }),
+    [tree, rootTubes, rootEndpoints, permissions]
   )
   return (
     <ExplorerContext.Provider value={value}>
@@ -112,6 +137,7 @@ export function ExplorerProvider({
               key={dialogKey(dialog)}
               dialog={dialog}
               tree={tree}
+              permissions={permissions}
               close={() => setDialog(null)}
             />
           )}
@@ -126,7 +152,11 @@ function dialogKey(d: ExplorerDialog): string {
     case "createFolder":
       return `${d.kind}:${d.parentId}`
     case "createTube":
+    case "createEndpoint":
       return `${d.kind}:${d.folderId}`
+    case "moveEndpoint":
+    case "deleteEndpoint":
+      return `${d.kind}:${d.endpoint.id}`
     case "renameFolder":
     case "moveFolder":
     case "deleteFolder":
@@ -141,6 +171,7 @@ function dialogKey(d: ExplorerDialog): string {
 type BodyProps = {
   dialog: ExplorerDialog
   tree: ExplorerFolder[]
+  permissions: DashboardPermissions
   close: () => void
 }
 
@@ -151,10 +182,21 @@ function DialogBody(props: BodyProps) {
       return <FolderForm {...props} />
     case "moveFolder":
     case "moveTube":
+    case "moveEndpoint":
       return <MoveForm {...props} />
     case "deleteFolder":
     case "deleteTube":
+    case "deleteEndpoint":
       return <DeleteConfirm {...props} />
+    case "createEndpoint":
+      return (
+        <CreateEndpointForm
+          folderId={props.dialog.folderId}
+          tree={props.tree}
+          canManageConnections={props.permissions.manageAccess}
+          close={props.close}
+        />
+      )
     case "createTube":
       return <CreateTubeForm {...props} />
     case "cloneTube":
@@ -724,15 +766,20 @@ function MoveForm({ dialog, tree, close }: BodyProps) {
   const { expand } = useExpandedFolders()
   const options = flattenFolders(tree)
   const isFolder = dialog.kind === "moveFolder"
-  const subject = isFolder
-    ? dialog.folder
-    : dialog.kind === "moveTube"
-      ? dialog.tube
-      : null
+  const subject =
+    dialog.kind === "moveFolder"
+      ? { ...dialog.folder, noun: "folder", parent: dialog.folder.parentId }
+      : dialog.kind === "moveTube"
+        ? { ...dialog.tube, noun: "tube", parent: dialog.tube.folderId }
+        : dialog.kind === "moveEndpoint"
+          ? {
+              ...dialog.endpoint,
+              noun: "endpoint",
+              parent: dialog.endpoint.folderId,
+            }
+          : null
   if (!subject) return null
-  const currentParent = isFolder
-    ? (subject as ExplorerFolder).parentId
-    : (subject as ExplorerTube).folderId
+  const currentParent = subject.parent
 
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -741,9 +788,11 @@ function MoveForm({ dialog, tree, close }: BodyProps) {
     const targetId = target === ROOT ? null : target
     run<unknown>(
       () =>
-        isFolder
+        dialog.kind === "moveFolder"
           ? moveFolderAction(subject.id, targetId)
-          : moveTubeAction(subject.id, targetId),
+          : dialog.kind === "moveEndpoint"
+            ? moveEndpointAction(subject.id, targetId)
+            : moveTubeAction(subject.id, targetId),
       () => {
         if (targetId) expand([targetId])
         toast.success(
@@ -757,7 +806,7 @@ function MoveForm({ dialog, tree, close }: BodyProps) {
   return (
     <form onSubmit={onSubmit} className="grid gap-4">
       <DialogHeader>
-        <DialogTitle>Move {isFolder ? "folder" : "tube"}</DialogTitle>
+        <DialogTitle>Move {subject.noun}</DialogTitle>
         <DialogDescription>
           “{subject.name}” is in {folderPath(tree, currentParent)}
         </DialogDescription>
@@ -800,11 +849,22 @@ function DeleteConfirm({ dialog, close }: BodyProps) {
   const router = useRouter()
   const pathname = usePathname()
   const isFolder = dialog.kind === "deleteFolder"
-  const subject = isFolder
-    ? dialog.folder
-    : dialog.kind === "deleteTube"
-      ? dialog.tube
-      : null
+  const subject =
+    dialog.kind === "deleteFolder"
+      ? { ...dialog.folder, noun: "folder", href: null }
+      : dialog.kind === "deleteTube"
+        ? {
+            ...dialog.tube,
+            noun: "tube",
+            href: `/dashboard/tubes/${dialog.tube.id}`,
+          }
+        : dialog.kind === "deleteEndpoint"
+          ? {
+              ...dialog.endpoint,
+              noun: "endpoint",
+              href: endpointHref(dialog.endpoint.id),
+            }
+          : null
   // A "not empty" conflict turns the dialog into a second, explicit
   // confirmation that also deletes the contents.
   const notEmpty = error?.code === "conflict" ? error : null
@@ -815,15 +875,17 @@ function DeleteConfirm({ dialog, close }: BodyProps) {
     const withContents = notEmpty !== null
     run<unknown>(
       () =>
-        isFolder
+        dialog.kind === "deleteFolder"
           ? deleteFolderAction(subject.id, { recursive: withContents })
-          : deleteTubeAction(subject.id, { force: withContents }),
+          : dialog.kind === "deleteEndpoint"
+            ? deleteEndpointAction(subject.id)
+            : deleteTubeAction(subject.id, { force: withContents }),
       () => {
         toast.success(`Deleted “${subject.name}”`)
         close()
         if (
-          !isFolder &&
-          pathname.startsWith(`/dashboard/tubes/${subject.id}`)
+          subject.href &&
+          (pathname === subject.href || pathname.startsWith(`${subject.href}/`))
         ) {
           router.push("/dashboard")
         }
@@ -834,7 +896,7 @@ function DeleteConfirm({ dialog, close }: BodyProps) {
   return (
     <div className="grid gap-4">
       <DialogHeader>
-        <DialogTitle>Delete {isFolder ? "folder" : "tube"}?</DialogTitle>
+        <DialogTitle>Delete {subject.noun}?</DialogTitle>
         <DialogDescription>
           “{subject.name}” will be permanently deleted.
         </DialogDescription>
@@ -845,12 +907,12 @@ function DeleteConfirm({ dialog, close }: BodyProps) {
           className="border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive"
         >
           <p className="font-medium">
-            This {isFolder ? "folder" : "tube"} is not empty
+            This {subject.noun} is not empty
             {describeContents(notEmpty.details)}.
           </p>
           <p>
             {isFolder
-              ? "All subfolders, tubes and their items will be permanently deleted as well."
+              ? "All subfolders, tubes (with their items) and AI endpoints (with their execution history) will be permanently deleted as well."
               : "All of its items will be permanently deleted as well."}{" "}
             This cannot be undone.
           </p>
@@ -873,19 +935,4 @@ function DeleteConfirm({ dialog, close }: BodyProps) {
       </DialogFooter>
     </div>
   )
-}
-
-/** " (2 subfolders, 1 tube)" from a not-empty conflict's details. */
-function describeContents(details: unknown): string {
-  if (!details || typeof details !== "object") return ""
-  const d = details as Record<string, unknown>
-  const parts: string[] = []
-  const add = (n: unknown, one: string, many: string) => {
-    if (typeof n === "number" && n > 0)
-      parts.push(`${n} ${n === 1 ? one : many}`)
-  }
-  add(d.subfolders, "subfolder", "subfolders")
-  add(d.tubes, "tube", "tubes")
-  add(d.items, "item", "items")
-  return parts.length ? ` (${parts.join(", ")})` : ""
 }

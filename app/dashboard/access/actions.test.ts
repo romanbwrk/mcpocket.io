@@ -92,6 +92,7 @@ describe("access actions", () => {
       scopeMode: "selected" as const,
       folderIds: [folder.id],
       tubeIds: [],
+      endpointIds: [],
       agentId: "bot-9",
       rateLimit: "",
       secretVisibility: "once" as const,
@@ -153,6 +154,7 @@ describe("keyFormInput", () => {
     scopeMode: "all" as const,
     folderIds: ["x"],
     tubeIds: [],
+    endpointIds: [],
     agentId: "",
     rateLimit: "",
     secretVisibility: "always" as const,
@@ -175,7 +177,7 @@ describe("keyFormInput", () => {
   it("sends the selected scope, never for admins", () => {
     const selected = { ...base, scopeMode: "selected" as const, rateLimit: "0" }
     expect(keyFormInput(selected, false)).toMatchObject({
-      scope: { folderIds: ["x"], tubeIds: [] },
+      scope: { folderIds: ["x"], tubeIds: [], endpointIds: [] },
       rateLimitPerMinute: 0,
     })
     expect(keyFormInput({ ...selected, role: "admin" }, false).scope).toBeNull()

@@ -4,6 +4,9 @@ import { getMediaStore, mediaStoreForWorkspace } from "../media/store"
 import { getStorage } from "../storage"
 import { multiWorkspaceEnabled } from "../workspace"
 
+import { createAiConnectionService } from "./ai-connections"
+import { createAiEndpointService } from "./ai-endpoints"
+import { createAiExecutionService } from "./ai-executions"
 import { createApiKeyService } from "./api-keys"
 import { createServiceContext, type ServiceContext } from "./context"
 import { createFolderService } from "./folders"
@@ -15,12 +18,17 @@ import { createTubeService } from "./tubes"
 import { createWebhookService } from "./webhooks"
 
 export * from "./access"
+export * from "./ai-connections"
+export * from "./ai-endpoint-records"
+export * from "./ai-endpoints"
+export * from "./ai-executions"
 export * from "./api-keys"
 export * from "./context"
 export * from "./events"
 export * from "./folders"
 export * from "./history"
 export * from "./items"
+export * from "./leaves"
 export * from "./media"
 export * from "./processing"
 export * from "./retry"
@@ -47,6 +55,9 @@ export type Services = {
   statistics: ReturnType<typeof createStatisticsService>
   apiKeys: ReturnType<typeof createApiKeyService>
   webhooks: ReturnType<typeof createWebhookService>
+  aiConnections: ReturnType<typeof createAiConnectionService>
+  aiEndpoints: ReturnType<typeof createAiEndpointService>
+  aiExecutions: ReturnType<typeof createAiExecutionService>
 }
 
 export function createServices(ctx: ServiceContext, actor: Actor): Services {
@@ -61,6 +72,9 @@ export function createServices(ctx: ServiceContext, actor: Actor): Services {
     statistics: createStatisticsService(ctx, actor),
     apiKeys: createApiKeyService(ctx, actor),
     webhooks: createWebhookService(ctx, actor),
+    aiConnections: createAiConnectionService(ctx, actor),
+    aiEndpoints: createAiEndpointService(ctx, actor),
+    aiExecutions: createAiExecutionService(ctx, actor),
   }
 }
 

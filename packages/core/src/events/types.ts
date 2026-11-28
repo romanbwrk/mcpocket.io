@@ -53,7 +53,14 @@ export type TubeEvent = EventBase & {
   folderId: string | null
 }
 
-export type DomainEvent = ItemEvent | FolderEvent | TubeEvent
+export type EndpointEvent = EventBase & {
+  type: "endpoint.created" | "endpoint.updated" | "endpoint.deleted"
+  endpointId: string
+  /** `null` for top-level endpoints. */
+  folderId: string | null
+}
+
+export type DomainEvent = ItemEvent | FolderEvent | TubeEvent | EndpointEvent
 export type DomainEventType = DomainEvent["type"]
 
 /** An event as handed to the bus (the bus stamps `seq`). */
@@ -66,10 +73,10 @@ export type DomainEventInput = DomainEvent extends infer E
 export const isItemEvent = (e: DomainEvent): e is ItemEvent =>
   e.type.startsWith("item.")
 
-/** Folder / tube changes: they reshape the explorer tree. */
+/** Folder / tube / endpoint changes: they reshape the explorer tree. */
 export const isStructuralEvent = (
   e: DomainEvent
-): e is FolderEvent | TubeEvent => !isItemEvent(e)
+): e is FolderEvent | TubeEvent | EndpointEvent => !isItemEvent(e)
 
 /**
  * What a subscriber wants to hear about. Structural (folder / tube) events

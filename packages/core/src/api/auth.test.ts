@@ -23,7 +23,11 @@ const ADMIN = { role: "admin", scope: null }
 const managedKey = (overrides: Partial<ApiKeyRecord> = {}): ApiKeyRecord => ({
   id: "scoped",
   role: "agent",
-  scope: { folderIds: ["00000000-0000-4000-8000-000000000001"], tubeIds: [] },
+  scope: {
+    folderIds: ["00000000-0000-4000-8000-000000000001"],
+    tubeIds: [],
+    endpointIds: [],
+  },
   agentId: null,
   rateLimitPerMinute: 5,
   secretHash: hashSecretHex("mcp_managed"),

@@ -13,6 +13,7 @@ import { MCP_RESOURCES } from "@mcpocket/core/mcp/resources"
 import { MCP_INSTRUCTIONS, MCP_SERVER_NAME } from "@mcpocket/core/mcp/server"
 import { LEGACY_MESSAGES_PATH, LEGACY_SSE_PATH } from "@mcpocket/core/mcp/sse"
 import { toInputJsonSchema, type McpToolDefinition } from "@mcpocket/core/mcp/tools"
+import { endpointTools } from "@mcpocket/core/mcp/tools/endpoints"
 import { folderTools } from "@mcpocket/core/mcp/tools/folders"
 import { itemTools, processingTools } from "@mcpocket/core/mcp/tools/items"
 import { statisticsTools } from "@mcpocket/core/mcp/tools/statistics"
@@ -34,6 +35,8 @@ export const MCP_ERROR_CODES = [
   "forbidden",
   "unauthorized",
   "rate_limited",
+  "provider_error",
+  "provider_timeout",
   "internal_error",
 ] as const
 
@@ -75,6 +78,7 @@ const GROUPS: { id: string; label: string; tools: McpToolDefinition[] }[] = [
     tools: processingTools,
   },
   { id: "statistics", label: "Statistics", tools: statisticsTools },
+  { id: "endpoints", label: "AI endpoints", tools: endpointTools },
 ]
 
 function describeType(schema: Record<string, unknown>): string {

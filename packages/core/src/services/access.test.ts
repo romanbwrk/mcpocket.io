@@ -12,11 +12,7 @@ import {
   ValidationError,
 } from "../domain/errors"
 import type { Folder, Item, Tube } from "../domain/schemas"
-import {
-  createServiceContext,
-  createServices,
-  type Services,
-} from "./index"
+import { createServiceContext, createServices, type Services } from "./index"
 import { EventBus } from "../events/bus"
 import type { Storage } from "../storage"
 import { createJsonStorage } from "../storage/json/json-storage"
@@ -46,6 +42,7 @@ const as = (role: Role, scope: AccessScope | null = null, agent = false) => {
 const scope = (folderIds: string[] = [], tubeIds: string[] = []) => ({
   folderIds,
   tubeIds,
+  endpointIds: [] as string[],
 })
 
 beforeEach(async () => {

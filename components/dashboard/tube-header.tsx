@@ -34,7 +34,7 @@ export async function loadTube(services: Services, id: string): Promise<Tube> {
 }
 
 /** Root → parent folder chain of a tube (for the breadcrumb). */
-async function folderPath(
+export async function folderPath(
   services: Services,
   folderId: string | null
 ): Promise<Folder[]> {

@@ -1,4 +1,5 @@
 import type { McpToolDefinition } from "./define"
+import { endpointTools } from "./endpoints"
 import { folderTools } from "./folders"
 import { itemTools, processingTools } from "./items"
 import { mediaTools } from "./media"
@@ -19,4 +20,5 @@ export const mcpTools: McpToolDefinition[] = [
   ...processingTools,
   ...mediaTools,
   ...statisticsTools,
+  ...endpointTools,
 ]

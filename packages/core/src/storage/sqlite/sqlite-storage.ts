@@ -6,6 +6,13 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite"
 import type { z } from "zod"
 
 import {
+  executionSearchNeedle,
+  executionSearchText,
+} from "../../domain/ai-executions"
+import {
+  AiConnectionSchema,
+  AiEndpointSchema,
+  AiExecutionSchema,
   ApiKeyRecordSchema,
   AuditEventSchema,
   FolderSchema,
@@ -14,6 +21,9 @@ import {
   TubeSchema,
   WebhookDeliverySchema,
   WebhookSchema,
+  type AiConnection,
+  type AiEndpoint,
+  type AiExecution,
   type ApiKeyRecord,
   type AuditEvent,
   type Dataset,
@@ -27,6 +37,8 @@ import {
 import { DuplicateIdError, StorageError } from "../errors"
 import { Mutex } from "../mutex"
 import type {
+  AiEndpointQuery,
+  AiExecutionQuery,
   AuditQuery,
   FolderQuery,
   HistoryQuery,
@@ -164,11 +176,49 @@ export const TABLES = {
     },
     indexes: [["webhook_id"], ["status", "next_attempt_ms"]],
   }),
+  aiConnections: def<AiConnection>({
+    table: "ai_connections",
+    schema: AiConnectionSchema,
+    columns: {},
+    indexes: [],
+  }),
+  aiEndpoints: def<AiEndpoint>({
+    table: "ai_endpoints",
+    schema: AiEndpointSchema,
+    columns: {
+      folder_id: (e) => e.folderId,
+      connection_id: (e) => e.connectionId,
+      slug: (e) => e.slug,
+    },
+    indexes: [["folder_id", "created_ms"], ["connection_id"], ["slug"]],
+  }),
+  aiExecutions: def<AiExecution>({
+    table: "ai_executions",
+    schema: AiExecutionSchema,
+    columns: {
+      endpoint_id: (e) => e.endpointId,
+      status: (e) => e.status,
+      actor: (e) => e.actor,
+      model: (e) => e.model,
+      search_text: (e) => executionSearchText(e),
+    },
+    indexes: [
+      ["endpoint_id", "created_ms"],
+      ["status", "created_ms"],
+      ["actor"],
+      ["model"],
+    ],
+  }),
 } satisfies { [K in TableName]: TableDef<Dataset[K][number]> }
 
 type EntityOf<K extends TableName> = Dataset[K][number]
 
-const SCHEMA_VERSION = 1
+/**
+ * Bump when a table or index is added: `migrate` re-runs its idempotent
+ * `CREATE … IF NOT EXISTS` statements for older files.
+ * 2: `ai_connections`. 3: `ai_endpoints`. 4: `ai_executions`.
+ */
+const SCHEMA_VERSION = 4
 
 function migrate(db: DatabaseSync): void {
   const version = (
@@ -343,6 +393,9 @@ export class SqliteStorage implements Storage {
   readonly audit: Storage["audit"]
   readonly webhooks: Storage["webhooks"]
   readonly webhookDeliveries: Storage["webhookDeliveries"]
+  readonly aiConnections: Storage["aiConnections"]
+  readonly aiEndpoints: Storage["aiEndpoints"]
+  readonly aiExecutions: Storage["aiExecutions"]
 
   private readonly mutex = new Mutex()
   private readonly context = new AsyncLocalStorage<TxState>()
@@ -421,6 +474,41 @@ export class SqliteStorage implements Storage {
         ),
       count: async (q: WebhookDeliveryQuery = {}) =>
         this.count("webhookDeliveries", this.deliveryWhere(q)),
+    }
+
+    this.aiConnections = {
+      ...this.crud("aiConnections"),
+      list: async (q: Page = {}) =>
+        this.list("aiConnections", new Where(), ASC, q),
+      count: async () => this.count("aiConnections", new Where()),
+    }
+
+    this.aiEndpoints = {
+      ...this.crud("aiEndpoints"),
+      list: async (q: AiEndpointQuery = {}) =>
+        this.list("aiEndpoints", this.endpointWhere(q), ASC, q),
+      count: async (q: AiEndpointQuery = {}) =>
+        this.count("aiEndpoints", this.endpointWhere(q)),
+      findBySlug: async (slug) =>
+        this.first("aiEndpoints", new Where().eq("slug", slug)),
+    }
+
+    this.aiExecutions = {
+      ...this.crud("aiExecutions"),
+      list: async (q: AiExecutionQuery = {}) =>
+        this.list("aiExecutions", this.executionWhere(q), DESC, q),
+      count: async (q: AiExecutionQuery = {}) =>
+        this.count("aiExecutions", this.executionWhere(q)),
+      deleteByEndpoint: (endpointId) =>
+        this.write(() =>
+          Number(
+            this.writer
+              .prepare(
+                `DELETE FROM ${TABLES.aiExecutions.table} WHERE endpoint_id = ?`
+              )
+              .run(endpointId).changes
+          )
+        ),
     }
   }
 
@@ -569,6 +657,25 @@ export class SqliteStorage implements Storage {
 
   private tubeWhere(q: TubeQuery): Where {
     return new Where().eq("folder_id", q.folderId)
+  }
+
+  private endpointWhere(q: AiEndpointQuery): Where {
+    return new Where()
+      .eq("folder_id", q.folderId)
+      .eq("connection_id", q.connectionId)
+  }
+
+  private executionWhere(q: AiExecutionQuery): Where {
+    const where = new Where()
+      .oneOf("endpoint_id", q.endpointId)
+      .oneOf("status", q.status)
+      .eq("actor", q.actor)
+      .eq("model", q.model)
+    if (q.from !== undefined) where.raw("created_ms >= ?", ms(q.from))
+    if (q.to !== undefined) where.raw("created_ms < ?", ms(q.to))
+    const needle = executionSearchNeedle(q.text)
+    if (needle !== undefined) where.raw("instr(search_text, ?) > 0", needle)
+    return where
   }
 
   private itemWhere(q: ItemQuery): Where {

@@ -11,6 +11,8 @@ export type AppErrorCode =
   | "conflict"
   | "payload_too_large"
   | "rate_limited"
+  | "provider_error"
+  | "provider_timeout"
   | "internal_error"
 
 export class AppError extends Error {
@@ -61,6 +63,21 @@ export class ConflictError extends AppError {
 export class PayloadTooLargeError extends AppError {
   constructor(message: string, details?: unknown) {
     super("payload_too_large", message, details)
+  }
+}
+
+/**
+ * An AI provider call failed (ai-endpoints/04): HTTP error, unreachable,
+ * unusable response, or output not matching the endpoint's output schema
+ * (`provider_error`, 502); or no answer in time (`provider_timeout`, 504).
+ */
+export class ProviderCallError extends AppError {
+  constructor(
+    code: "provider_error" | "provider_timeout",
+    message: string,
+    details?: unknown
+  ) {
+    super(code, message, details)
   }
 }
 

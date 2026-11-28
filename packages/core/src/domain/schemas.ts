@@ -324,6 +324,247 @@ export const WebhookDeliverySchema = z.object({
 })
 export type WebhookDelivery = z.infer<typeof WebhookDeliverySchema>
 
+/**
+ * Provider adapters an AI connection can use (ai-endpoints/02). Only the
+ * OpenAI-compatible protocol today (`/chat/completions`, `/models`, bearer
+ * auth): OpenRouter, OpenAI, Groq, Together, Ollama, vLLM, …
+ */
+export const AI_PROVIDER_ADAPTERS = ["openai-compatible"] as const
+export const AiProviderAdapterSchema = z.enum(AI_PROVIDER_ADAPTERS)
+export type AiProviderAdapterId = z.infer<typeof AiProviderAdapterSchema>
+
+/** Provider API base URL, e.g. `https://openrouter.ai/api/v1` (no trailing slash). */
+export const AiBaseUrlSchema = z
+  .url({ protocol: /^https?$/, error: "Must be an http(s) URL" })
+  .max(2000)
+  .transform((url) => url.replace(/\/+$/, ""))
+
+/** RFC 9110 token. */
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
+
+/** Extra request headers sent with every provider call (e.g. OpenRouter's `HTTP-Referer`). */
+export const AiHeadersSchema = z
+  .record(
+    z.string().regex(HEADER_NAME, "Invalid header name").max(100),
+    z
+      .string()
+      .max(2000)
+      .refine(
+        (v) => !/[\r\n\0]/.test(v),
+        "Header values cannot hold line breaks"
+      )
+  )
+  .refine((h) => Object.keys(h).length <= 20, "At most 20 extra headers")
+
+/**
+ * A provider connection (ai-endpoints/02): base URL + bearer API key, shared
+ * by any number of AI endpoints. The key is stored encrypted
+ * (AES-256-GCM with `MCPOCKET_ENCRYPTION_KEY`, see `ai/secret-box.ts`) and
+ * never returned; `apiKeyLast4` is kept in clear for masked display.
+ */
+export const AiConnectionSchema = z.object({
+  id: IdSchema,
+  name: z.string().trim().min(1).max(100),
+  adapter: AiProviderAdapterSchema,
+  baseUrl: AiBaseUrlSchema,
+  /** Sealed API key (`v1.<iv>.<tag>.<ciphertext>`); null = no Authorization header (e.g. local Ollama). */
+  apiKeyEncrypted: z.string().min(1).max(10_000).nullable(),
+  /** Last (up to) 4 characters of the API key, for display. */
+  apiKeyLast4: z.string().max(4).nullable(),
+  headers: AiHeadersSchema,
+  createdBy: z.string().min(1),
+  createdAt: TimestampSchema,
+  updatedAt: TimestampSchema,
+})
+export type AiConnection = z.infer<typeof AiConnectionSchema>
+
+/** Max length of `AiEndpoint.systemPrompt`. */
+export const MAX_AI_SYSTEM_PROMPT = 100_000
+/** Max length of an endpoint slug. */
+export const MAX_AI_ENDPOINT_SLUG = 100
+
+const UUID_LIKE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+/**
+ * Endpoint slug: lowercase letters, digits and single hyphens
+ * (`summarize-ticket`), unique per workspace. Never UUID-shaped, so a path
+ * segment is unambiguously an id or a slug.
+ */
+export const AiEndpointSlugSchema = z
+  .string()
+  .min(1)
+  .max(MAX_AI_ENDPOINT_SLUG)
+  .regex(
+    /^[a-z0-9]+(?:-[a-z0-9]+)*$/,
+    "Lowercase letters, digits and single hyphens (e.g. summarize-ticket)"
+  )
+  .refine((s) => !UUID_LIKE.test(s), "A slug cannot look like a UUID")
+
+/** `true` when `ref` is an id (UUID) rather than a slug. */
+export const isUuidRef = (ref: string) => UUID_LIKE.test(ref)
+
+/**
+ * Generation parameters of an endpoint (all optional: unset = provider
+ * default). Mirrors the adapter's `GenerationParams`; `stop` is stored as a
+ * list.
+ */
+export const AiGenerationParamsSchema = z.strictObject({
+  temperature: z.number().min(0).max(2).optional(),
+  maxTokens: z.number().int().min(1).max(10_000_000).optional(),
+  topP: z.number().min(0).max(1).optional(),
+  stop: z.array(z.string().min(1).max(500)).max(16).optional(),
+  frequencyPenalty: z.number().min(-2).max(2).optional(),
+  presencePenalty: z.number().min(-2).max(2).optional(),
+  seed: z.number().int().optional(),
+})
+export type AiGenerationParams = z.infer<typeof AiGenerationParamsSchema>
+
+/** Price per 1M tokens (in the provider's currency, usually USD), for cost estimates. */
+export const AiPricingSchema = z.strictObject({
+  inputPerMillion: z.number().min(0).max(1_000_000),
+  outputPerMillion: z.number().min(0).max(1_000_000),
+})
+export type AiPricing = z.infer<typeof AiPricingSchema>
+
+/**
+ * Shape of an endpoint's input / output: `text` (a plain string) or `json`
+ * (any JSON value, optionally constrained by a JSON Schema).
+ */
+export const AI_ENDPOINT_FORMATS = ["text", "json"] as const
+export const AiEndpointFormatSchema = z.enum(AI_ENDPOINT_FORMATS)
+export type AiEndpointFormat = z.infer<typeof AiEndpointFormatSchema>
+
+/**
+ * An AI endpoint (ai-endpoints/03): a configured LLM call. A folder leaf
+ * like a tube (`folderId`, `null` = top level), reachable by id or `slug`.
+ * Calls go through its provider connection (`connectionId`).
+ */
+export const AiEndpointSchema = z.object({
+  id: IdSchema,
+  /** Containing folder; `null` = top level. */
+  folderId: IdSchema.nullable(),
+  name: z.string().trim().min(1).max(200),
+  slug: AiEndpointSlugSchema,
+  description: z.string().max(2000).optional(),
+  /** May be empty. */
+  systemPrompt: z.string().max(MAX_AI_SYSTEM_PROMPT),
+  connectionId: IdSchema,
+  /** Provider model id, e.g. `openai/gpt-4o-mini`. */
+  model: z.string().trim().min(1).max(200),
+  params: AiGenerationParamsSchema.optional(),
+  /**
+   * Input format; unset = `json` (endpoints created before formats existed).
+   * Read it through `endpointFormats`.
+   */
+  inputFormat: AiEndpointFormatSchema.optional(),
+  /**
+   * Output format; unset = `json` with an output schema, else `text`. Read
+   * it through `endpointFormats`.
+   */
+  outputFormat: AiEndpointFormatSchema.optional(),
+  /** JSON Schema the execution input must satisfy (input format `json`). */
+  inputSchema: JsonObjectSchema.optional(),
+  /** JSON Schema of the structured result (output format `json`; requested as `json_schema`). */
+  outputSchema: JsonObjectSchema.optional(),
+  /** Used for cost estimates when the provider reports no cost. */
+  pricing: AiPricingSchema.optional(),
+  createdAt: TimestampSchema,
+  updatedAt: TimestampSchema,
+})
+export type AiEndpoint = z.infer<typeof AiEndpointSchema>
+
+/** Outcome of an AI endpoint execution (ai-endpoints/04). */
+export const AI_EXECUTION_STATUSES = ["succeeded", "failed"] as const
+export const AiExecutionStatusSchema = z.enum(AI_EXECUTION_STATUSES)
+export type AiExecutionStatus = z.infer<typeof AiExecutionStatusSchema>
+
+/**
+ * Why an execution failed: the input did not match the endpoint's input
+ * schema (no provider call), the connection could not be used (missing,
+ * undecryptable key), the provider call failed (`ProviderError` kinds), or
+ * the generated output was not JSON / did not match the output schema.
+ */
+export const AI_EXECUTION_ERROR_KINDS = [
+  "invalid_input",
+  "connection",
+  "http",
+  "network",
+  "timeout",
+  "invalid_response",
+  "invalid_output",
+] as const
+export const AiExecutionErrorKindSchema = z.enum(AI_EXECUTION_ERROR_KINDS)
+export type AiExecutionErrorKind = z.infer<typeof AiExecutionErrorKindSchema>
+
+export const AiExecutionErrorSchema = z.object({
+  kind: AiExecutionErrorKindSchema,
+  message: z.string().max(10_000),
+  /** Provider HTTP status (kind `http`), else null. */
+  status: z.number().int().nullable().optional(),
+  /** JSON Schema issues (`invalid_input` / `invalid_output`). */
+  issues: z
+    .array(
+      z.object({ path: z.string(), message: z.string(), keyword: z.string() })
+    )
+    .optional(),
+})
+export type AiExecutionError = z.infer<typeof AiExecutionErrorSchema>
+
+export const AiExecutionUsageSchema = z.object({
+  promptTokens: z.number().nullable(),
+  completionTokens: z.number().nullable(),
+  totalTokens: z.number().nullable(),
+})
+export type AiExecutionUsage = z.infer<typeof AiExecutionUsageSchema>
+
+/**
+ * One call of an AI endpoint (ai-endpoints/04), successful or failed, with
+ * everything needed to inspect or replay it: the endpoint configuration as
+ * it was (system prompt, connection, model, params), the input, the raw
+ * provider response, the result, usage, cost and timing. Ordered newest
+ * first; deleted with its endpoint.
+ */
+export const AiExecutionSchema = z.object({
+  id: IdSchema,
+  endpointId: IdSchema,
+  /** Endpoint slug at execution time (display after renames). */
+  endpointSlug: z.string().min(1).max(MAX_AI_ENDPOINT_SLUG),
+  /** Caller (`actorToString`, e.g. `api_key:ci`, `agent:bot-1`, `user:admin`). */
+  actor: z.string().min(1),
+  status: AiExecutionStatusSchema,
+  /** The JSON input as sent. */
+  input: z.unknown(),
+  /** System prompt snapshot. */
+  systemPrompt: z.string().max(MAX_AI_SYSTEM_PROMPT),
+  connectionId: IdSchema,
+  /** Connection name snapshot (null when the connection no longer existed). */
+  connectionName: z.string().nullable(),
+  adapter: AiProviderAdapterSchema.nullable(),
+  /** Model requested (the endpoint's). */
+  model: z.string().min(1).max(200),
+  /** Model the provider reports having used (may differ from an alias). */
+  responseModel: z.string().nullable(),
+  params: AiGenerationParamsSchema.optional(),
+  /** Whether JSON output was requested (output format `json`: `json_schema` or `json_object`). */
+  structured: z.boolean(),
+  /** Parsed provider response (success) or error body (failure), if any. */
+  rawResponse: z.unknown().optional(),
+  /** Parsed JSON (with an output schema) or the generated text; absent on failure. */
+  result: z.unknown().optional(),
+  finishReason: z.string().nullable(),
+  usage: AiExecutionUsageSchema.nullable(),
+  /** Provider-reported cost, else estimated from the endpoint's pricing, else null. */
+  cost: z.number().min(0).nullable(),
+  costSource: z.enum(["provider", "pricing"]).nullable(),
+  durationMs: z.number().int().min(0),
+  error: AiExecutionErrorSchema.nullable(),
+  /** Start of the call. */
+  createdAt: TimestampSchema,
+  completedAt: TimestampSchema,
+})
+export type AiExecution = z.infer<typeof AiExecutionSchema>
+
 /** Shape of `mock/seed.json` and of a full data snapshot. */
 export const DatasetSchema = z.object({
   folders: z.array(FolderSchema),
@@ -334,5 +575,8 @@ export const DatasetSchema = z.object({
   audit: z.array(AuditEventSchema).default([]),
   webhooks: z.array(WebhookSchema).default([]),
   webhookDeliveries: z.array(WebhookDeliverySchema).default([]),
+  aiConnections: z.array(AiConnectionSchema).default([]),
+  aiEndpoints: z.array(AiEndpointSchema).default([]),
+  aiExecutions: z.array(AiExecutionSchema).default([]),
 })
 export type Dataset = z.infer<typeof DatasetSchema>

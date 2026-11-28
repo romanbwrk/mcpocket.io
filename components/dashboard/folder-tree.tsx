@@ -41,14 +41,18 @@ import {
   SidebarMenuSubButton,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { activeEndpointId, endpointHref } from "@/lib/dashboard/ai-endpoints"
 import {
   flattenFolders,
+  leafAncestorIds,
   tubeAncestorIds,
+  type ExplorerEndpoint,
   type ExplorerFolder,
   type ExplorerTube,
 } from "@/lib/dashboard/explorer"
 import { cn } from "@/lib/utils"
 
+import { EndpointIcon } from "./endpoint-icon"
 import { useExpandedFolders } from "./expanded-store"
 import { useExplorer } from "./explorer-dialogs"
 
@@ -59,9 +63,11 @@ function useActiveTubeId(): string | null {
 }
 
 export function FolderTree() {
-  const { tree, rootTubes, openDialog } = useExplorer()
+  const { tree, rootTubes, rootEndpoints, permissions, openDialog } =
+    useExplorer()
   const { expanded, toggle, expand, collapseAll } = useExpandedFolders()
   const activeTubeId = useActiveTubeId()
+  const activeEndpoint = activeEndpointId(usePathname())
   const allFolderIds = React.useMemo(
     () => flattenFolders(tree).map((f) => f.id),
     [tree]
@@ -75,6 +81,11 @@ export function FolderTree() {
     const ancestors = tubeAncestorIds(tree, activeTubeId)
     if (ancestors) expand(ancestors)
   }, [activeTubeId, tree, expand])
+  React.useEffect(() => {
+    if (!activeEndpoint) return
+    const ancestors = leafAncestorIds(tree, "endpoint", activeEndpoint)
+    if (ancestors) expand(ancestors)
+  }, [activeEndpoint, tree, expand])
 
   return (
     <SidebarGroup>
@@ -101,7 +112,7 @@ export function FolderTree() {
         </SidebarGroupAction>
       </div>
       <SidebarGroupContent>
-        <SidebarMenu role="tree" aria-label="Folders and tubes">
+        <SidebarMenu role="tree" aria-label="Folders, tubes and AI endpoints">
           {tree.map((folder) => (
             <FolderNode
               key={folder.id}
@@ -109,10 +120,18 @@ export function FolderTree() {
               expanded={expanded}
               toggle={toggle}
               activeTubeId={activeTubeId}
+              activeEndpointId={activeEndpoint}
             />
           ))}
           {rootTubes.map((tube) => (
             <TubeNode key={tube.id} tube={tube} activeTubeId={activeTubeId} />
+          ))}
+          {rootEndpoints.map((endpoint) => (
+            <EndpointNode
+              key={endpoint.id}
+              endpoint={endpoint}
+              activeEndpointId={activeEndpoint}
+            />
           ))}
           <li className="min-w-0">
             <TreeRow>
@@ -127,6 +146,21 @@ export function FolderTree() {
               </SidebarMenuButton>
             </TreeRow>
           </li>
+          {permissions.manageStructure && (
+            <li className="min-w-0">
+              <TreeRow>
+                <SidebarMenuButton
+                  className="text-muted-foreground"
+                  onClick={() =>
+                    openDialog({ kind: "createEndpoint", folderId: null })
+                  }
+                >
+                  <PlusIcon />
+                  <span>New endpoint</span>
+                </SidebarMenuButton>
+              </TreeRow>
+            </li>
+          )}
         </SidebarMenu>
       </SidebarGroupContent>
     </SidebarGroup>
@@ -137,6 +171,7 @@ type NodeProps = {
   expanded: Set<string>
   toggle: (id: string) => void
   activeTubeId: string | null
+  activeEndpointId: string | null
 }
 
 function FolderNode({
@@ -144,9 +179,12 @@ function FolderNode({
   ...props
 }: NodeProps & { folder: ExplorerFolder }) {
   const { expanded, toggle } = props
-  const { openDialog } = useExplorer()
+  const { openDialog, permissions } = useExplorer()
   const isOpen = expanded.has(folder.id)
-  const isEmpty = folder.children.length === 0 && folder.tubes.length === 0
+  const isEmpty =
+    folder.children.length === 0 &&
+    folder.tubes.length === 0 &&
+    folder.endpoints.length === 0
 
   return (
     <li
@@ -217,6 +255,15 @@ function FolderNode({
             >
               <InboxIcon /> New tube
             </DropdownMenuItem>
+            {permissions.manageStructure && (
+              <DropdownMenuItem
+                onClick={() =>
+                  openDialog({ kind: "createEndpoint", folderId: folder.id })
+                }
+              >
+                <EndpointIcon /> New endpoint
+              </DropdownMenuItem>
+            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem
               onClick={() => openDialog({ kind: "renameFolder", folder })}
@@ -263,6 +310,13 @@ function FolderNode({
               key={tube.id}
               tube={tube}
               activeTubeId={props.activeTubeId}
+            />
+          ))}
+          {folder.endpoints.map((endpoint) => (
+            <EndpointNode
+              key={endpoint.id}
+              endpoint={endpoint}
+              activeEndpointId={props.activeEndpointId}
             />
           ))}
           <li className="min-w-0">
@@ -358,6 +412,66 @@ function TubeNode({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
+      </TreeRow>
+    </li>
+  )
+}
+
+function EndpointNode({
+  endpoint,
+  activeEndpointId,
+}: {
+  endpoint: ExplorerEndpoint
+  activeEndpointId: string | null
+}) {
+  const { openDialog, permissions } = useExplorer()
+  const { isMobile, setOpenMobile } = useSidebar()
+  const isActive = endpoint.id === activeEndpointId
+
+  return (
+    <li role="treeitem" aria-selected={isActive} className="min-w-0">
+      <TreeRow>
+        <SidebarMenuButton
+          isActive={isActive}
+          title={`${endpoint.description || endpoint.name} (AI endpoint · ${endpoint.model})`}
+          render={
+            <Link
+              href={endpointHref(endpoint.id)}
+              onClick={() => isMobile && setOpenMobile(false)}
+            />
+          }
+        >
+          <EndpointIcon />
+          <span>{endpoint.name}</span>
+        </SidebarMenuButton>
+        {permissions.manageStructure && (
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={
+                <SidebarMenuAction
+                  showOnHover
+                  aria-label={`Actions for ${endpoint.name}`}
+                />
+              }
+            >
+              <MoreHorizontalIcon />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="right" align="start" className="w-44">
+              <DropdownMenuItem
+                onClick={() => openDialog({ kind: "moveEndpoint", endpoint })}
+              >
+                <FolderInputIcon /> Move
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                variant="destructive"
+                onClick={() => openDialog({ kind: "deleteEndpoint", endpoint })}
+              >
+                <Trash2Icon /> Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </TreeRow>
     </li>
   )

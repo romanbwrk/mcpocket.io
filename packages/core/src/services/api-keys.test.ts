@@ -78,7 +78,10 @@ describe("API key service", () => {
       kind: "agent",
       id: "ingest-1",
       viaKeyId: "ingest-bot",
-      access: { role: "agent", scope: { folderIds: [folder.id], tubeIds: [] } },
+      access: {
+        role: "agent",
+        scope: { folderIds: [folder.id], tubeIds: [], endpointIds: [] },
+      },
     })
 
     const list = await admin.apiKeys.list()

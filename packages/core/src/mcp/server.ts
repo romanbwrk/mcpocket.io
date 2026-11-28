@@ -47,9 +47,10 @@ export const MCP_INSTRUCTIONS =
   "Each new item gets metadata.source = { tubeId, itemId, root } (root = the first item of the chain), and the next stage's agent claims it from that tube. " +
   "Tubes may carry instructions (how to work them, like a skill — follow them) and memory (notes kept by earlier agents and users): call get_tube_context { tubeId } before working a tube, and record durable lessons for the next agent with add_tube_memory (update_tube_memory / delete_tube_memory keep it current). " +
   "Long jobs (video generation): claim with leaseSeconds above the expected job time or call heartbeat_item before claim.leaseExpiresAt, or another agent reclaims the item and the work is done twice; leaseSeconds: 0 = a lease that never expires (claim.leaseExpiresAt null). " +
+  "AI endpoints are configured LLM calls stored in the folder tree next to tubes: list_endpoints (or get_folder_tree) to find them, get_endpoint { id } for the description and the inputSchema your input must match, then execute_endpoint { id, input } (id or slug) to get the result; every call is recorded in the execution history with you as the caller. " +
   "Resources: mcpocket://system/info, mcpocket://folders/tree, mcpocket://tubes/{id}, mcpocket://items/{id}. " +
   "Tool results are JSON; errors come back as tool errors with { error: { code, message, details? } } " +
-  "(codes: validation_error, not_found, conflict, forbidden, unauthorized, rate_limited, internal_error). " +
+  "(codes: validation_error, not_found, conflict, forbidden, unauthorized, rate_limited, provider_error, provider_timeout, internal_error). " +
   "Only the tools your API key's role allows are listed; data outside its folder/tube scope is invisible."
 
 /** Tool result carrying `data` as JSON text plus `structuredContent`. */
@@ -121,23 +122,27 @@ export function createMcpServer({
       ),
     }
   })
-  mcp.server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const tool = byName.get(request.params.name)
-    if (!tool) {
-      throw new McpError(
-        ErrorCode.InvalidParams,
-        `Tool ${request.params.name} not found`
-      )
+  mcp.server.setRequestHandler(
+    CallToolRequestSchema,
+    async (request, extra) => {
+      const tool = byName.get(request.params.name)
+      if (!tool) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          `Tool ${request.params.name} not found`
+        )
+      }
+      try {
+        const result = await tool.run(
+          await services(),
+          request.params.arguments ?? {},
+          { signal: extra.signal }
+        )
+        return toolResult(result)
+      } catch (error) {
+        return toolError(error)
+      }
     }
-    try {
-      const result = await tool.run(
-        await services(),
-        request.params.arguments ?? {}
-      )
-      return toolResult(result)
-    } catch (error) {
-      return toolError(error)
-    }
-  })
+  )
   return mcp
 }

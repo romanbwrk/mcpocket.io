@@ -76,6 +76,45 @@ function parseErrorIssue(text: string, error: unknown): JsonTextIssue {
   return { message }
 }
 
+export type JsonTextResult =
+  | { ok: true; value: unknown }
+  | { ok: false; kind: "parse" | "schema"; issues: JsonTextIssue[] }
+
+/**
+ * Editor text → any JSON value, or why it is rejected: invalid JSON (with
+ * line/column) or `schema` violations (same Ajv rules as the server). Used by
+ * the endpoint playground, whose input may be any JSON value.
+ */
+export function validateJsonText(
+  text: string,
+  schema?: Record<string, unknown> | null
+): JsonTextResult {
+  if (text.trim() === "") {
+    return {
+      ok: false,
+      kind: "parse",
+      issues: [{ message: 'Enter a JSON value, e.g. {} or "text"' }],
+    }
+  }
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch (error) {
+    return { ok: false, kind: "parse", issues: [parseErrorIssue(text, error)] }
+  }
+  if (schema) {
+    const issues = validateJsonSchema(schema, value)
+    if (issues.length > 0) {
+      return {
+        ok: false,
+        kind: "schema",
+        issues: issues.map((i) => ({ path: i.path, message: i.message })),
+      }
+    }
+  }
+  return { ok: true, value }
+}
+
 /**
  * Editor text → payload object, or the reasons it would be rejected: invalid
  * JSON (with line/column), not an object, or `schema` violations (same Ajv

@@ -235,7 +235,9 @@ snapshot with `sqlite3 data/mcpocket.db ".backup backup.db"`.
 
 **JSON:** all state lives in the data directory (`folders.json`, `tubes.json`,
 `items.json`, `history.json`, `api-keys.json`, `audit.json`,
-`webhooks.json`, `webhook-deliveries.json`). Files are replaced atomically
+`webhooks.json`, `webhook-deliveries.json`, `ai-connections.json`,
+`ai-endpoints.json` — back up
+`MCPOCKET_ENCRYPTION_KEY` too, or its API keys cannot be decrypted). Files are replaced atomically
 (write temp + rename), but stop the app for a consistent snapshot across
 files:
 
@@ -532,6 +534,8 @@ lease rules match the REST API. Other item tools: `push_item`, `get_item`,
   `counts: { pending, processing, completed, failed, retry, cancelled, archived }`.
 - **`delete_tube { force: true }`** deletes the tube with all of its items in
   one atomic write → `{ deleted: true, id, deletedItems }`.
+- **AI endpoints:** `list_endpoints`, `get_endpoint`, `execute_endpoint` — see
+  [AI endpoints over MCP](#ai-endpoints-over-mcp).
 
 **Resources:** `mcpocket://system/info`, `mcpocket://folders/tree`,
 `mcpocket://tubes/{id}` (settings + JSON Schema + item count; listed per tube)
@@ -700,8 +704,8 @@ surface.
 | Role | May |
 | --- | --- |
 | `admin` | everything, everywhere, incl. API keys / permissions and the access audit log |
-| `operator` | read; push, update, delete, reassign items; claim/process; manage folders & tubes |
-| `agent` | read; push items; claim → heartbeat → complete / fail / release |
+| `operator` | read; push, update, delete, reassign items; claim/process; manage folders, tubes & AI endpoints; execute AI endpoints |
+| `agent` | read; push items; claim → heartbeat → complete / fail / release; execute AI endpoints |
 | `readonly` | read folders, tubes, items, history, statistics |
 
 A missing capability → `403 forbidden` (`details: { capability, role }`).
@@ -819,6 +823,191 @@ in the access audit log (`webhook.*`, never the secret).
 | `MCPOCKET_WEBHOOK_TIMEOUT_SECONDS` | `10` | Per-request timeout |
 | `MCPOCKET_WEBHOOK_BATCH_SIZE` | `20` | Deliveries sent concurrently per pass |
 | `MCPOCKET_WEBHOOK_RETENTION_DAYS` | `7` | Prune delivered/dead rows after N days (`0` = keep) |
+
+## AI provider connections
+
+An admin registers **provider connections** (dashboard **AI** page or REST):
+any OpenAI-compatible API — OpenRouter, OpenAI, Groq, Together, Ollama
+(`http://localhost:11434/v1`), vLLM, … A connection is a name, a **base URL**
+(http/https, e.g. `https://openrouter.ai/api/v1`), an optional bearer
+**API key** and optional extra headers sent with every call (e.g.
+OpenRouter's `HTTP-Referer` / `X-Title`; not encrypted, and `Authorization`,
+`Content-Type`, `Accept`, `Host` cannot be overridden). AI endpoints reference
+a connection, so one key serves many endpoints and is rotated in one place.
+MCPocket calls `{baseUrl}/chat/completions` and `{baseUrl}/models` with
+`Authorization: Bearer <key>`.
+
+**Keys are encrypted at rest** (AES-256-GCM) with the server secret
+`MCPOCKET_ENCRYPTION_KEY` (≥ 16 characters, `openssl rand -base64 32`). It is
+**required**: without it, connections cannot be created (`409` with a clear
+message) and stored keys cannot be used. Keys are never returned — only
+masked (`••••abcd`); updating a connection without `apiKey` keeps the stored
+key, `apiKey: null` removes it. Changing the secret makes stored keys
+unreadable: enter them again. A connection still used by endpoints cannot be
+deleted (`409` with the dependent counts). Managing connections needs the
+`admin` role (`access:manage`); every change is in the access audit log
+(`ai_connection.*`, never the key).
+
+| REST (admin) | |
+| --- | --- |
+| `GET /api/ai/connections`, `POST /api/ai/connections` | list (keys masked) / create `{ name, baseUrl, apiKey?, headers?, adapter? }` → `201 { data }` |
+| `GET` / `PATCH` / `DELETE /api/ai/connections/{id}` | read / change (omit `apiKey` = keep, `null` = remove) / delete (refused while used) |
+| `POST /api/ai/connections/{id}/test` | calls the provider's `/models` → `{ data: { ok: true, durationMs, models } }` or `{ data: { ok: false, durationMs, error: { kind, status, message } } }` (the provider's own error text) |
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MCPOCKET_ENCRYPTION_KEY` | — | Encrypts provider API keys; required to create AI connections |
+
+## AI endpoints
+
+An **AI endpoint** is a configured LLM call that lives in a folder (or at the
+top level) next to tubes: name, **slug** (unique; derived from the name when
+omitted, e.g. `summarize-ticket`), description, **system prompt**, a provider
+**connection** and **model** id, optional generation `params`
+(`temperature`, `maxTokens`, `topP`, `stop`, `frequencyPenalty`,
+`presencePenalty`, `seed`), an **input format** and **output format**
+(`inputFormat` / `outputFormat`: `text` or `json`), optional `inputSchema` /
+`outputSchema` (JSON Schema, checked when saved; only allowed on a `json`
+side) and optional `pricing`
+(`{ inputPerMillion, outputPerMillion }`, used for cost estimates when the
+provider reports no cost). Reading needs `read`; creating, changing, moving
+and deleting needs `structure:manage`. API key scopes apply like for tubes: a
+folder scope covers every tube **and endpoint** in its subtree, and
+`scope.endpointIds` grants single endpoints; out-of-scope endpoints are `404`.
+Folders holding endpoints are not empty; a recursive folder delete removes
+them. Changes emit `endpoint.*` events and are in the audit log
+(`ai_endpoint.*`).
+
+**Formats.** `inputFormat: "text"` takes a plain string; `"json"` (the
+default) takes any JSON value, checked against `inputSchema` when there is
+one. `outputFormat: "text"` returns the generated text (trimmed); `"json"`
+returns the parsed JSON value, checked against `outputSchema` when there is
+one. Without `outputFormat`, an endpoint gets `json` when it has an
+`outputSchema`, else `text` (endpoints saved before formats existed keep
+behaving the same way). A schema on a `text` side is a `400` on that field;
+setting a schema in a `PATCH` without naming its side's format switches that
+side to `json`.
+
+| REST | |
+| --- | --- |
+| `GET /api/ai/endpoints?folderId=<id\|null>&connectionId=&offset=&limit=` | paginated list (`null` = top level) |
+| `POST /api/ai/endpoints` | create `{ folderId?, name, slug?, description?, systemPrompt?, connectionId, model, params?, inputFormat?, outputFormat?, inputSchema?, outputSchema?, pricing? }` → `201 { data }` |
+| `GET` / `PATCH` / `DELETE /api/ai/endpoints/{id\|slug}` | read / change (moving = `folderId`; `null` clears optional fields) / delete |
+| `GET /api/ai/connections/options` | `{ id, name, adapter }` of every connection, for picking one (`structure:manage`) |
+
+`GET /api/folders/tree` returns the endpoints of each folder (`endpoints`) and
+the top-level ones (`rootEndpoints`) next to `tubes` / `rootTubes`.
+
+### Executing an endpoint
+
+`POST /api/ai/endpoints/{id|slug}/execute` with `{ "input": … }` (max 1 MB)
+needs the `endpoints:execute` capability (`admin`, `operator`, `agent` — not
+`readonly`), the endpoint in the key's scope (else `404`) and counts against
+the key's rate limit. The input becomes the user message:
+
+- **text input:** `input` must be a string (else `400`), sent as-is;
+- **json input:** any JSON value (default `{}`), validated against the
+  `inputSchema`, sent as JSON text (a string as-is).
+
+The output:
+
+- **text output:** no `response_format`; `result` is the generated text;
+- **json output:** with an `outputSchema`, `response_format: json_schema`
+  (non-strict), else `json_object`; the answer is parsed (one surrounding
+  markdown code fence is tolerated) and validated against the schema.
+
+**System message.** Every execution sends a system message: the endpoint's
+own system prompt (if not empty), a blank line, then these rules, appended
+automatically so the model behaves like an API and never asks back:
+
+```text
+You are called as an automated API endpoint by a program, not chatting with a person.
+- Respond with the final result immediately.
+- Never ask clarifying or follow-up questions, and never ask for more information or confirmation. If the input is ambiguous or incomplete, make reasonable assumptions and still answer.
+- No greetings, preamble, explanations or closing remarks.
+- Respond in plain text only.
+```
+
+For json output the last line is `- Respond with a single valid JSON value
+only, no markdown code fences or extra text.`, followed by
+` It must match this JSON Schema:` and the schema when there is an
+`outputSchema`. The execution records this full system message as its
+system-prompt snapshot. The dashboard editor shows it under the system
+prompt.
+
+```json
+{ "data": { "executionId": "…", "endpointId": "…", "status": "succeeded",
+  "result": { "label": "spam" }, "model": "openai/gpt-4o-mini",
+  "finishReason": "stop",
+  "usage": { "promptTokens": 20, "completionTokens": 3, "totalTokens": 23 },
+  "cost": 0.00012, "costSource": "provider", "durationMs": 840 } }
+```
+
+**Cost:** the provider-reported cost when there is one (OpenRouter
+connections are asked for it automatically), else estimated from the
+endpoint's `pricing`, else `null` (`costSource`: `provider` / `pricing` /
+`null`).
+
+Every call — successful or failed — is stored as an **execution**: caller,
+input, system-prompt snapshot, connection, model, params, raw provider
+response, result, usage, cost, duration, status and error. Errors carry
+`details.executionId`:
+
+| Status | When |
+| --- | --- |
+| `400 validation_error` | input is not a string (text input) or does not match `inputSchema` (`details.issues`; the provider is not called) |
+| `502 provider_error` | the provider returned an error / was unreachable / answered garbage (`details.kind`: `http`, `network`, `invalid_response`; `details.status`), or the output is not JSON / does not match `outputSchema` (`kind: invalid_output`, `details.issues`) |
+| `504 provider_timeout` | no answer within 120 s |
+
+### AI endpoints over MCP
+
+The same services back three MCP tools, so validation, permissions, scope
+(out of scope → `not_found`), rate limiting (every MCP request counts against
+the key) and the recorded execution are identical to REST. The caller stored
+on the execution is the MCP session's actor (e.g. `agent:<X-Agent-Id>` or
+`api_key:<key>`).
+
+| MCP tool | Capability | Arguments | Returns |
+| --- | --- | --- | --- |
+| `list_endpoints` | `read` | `folderId?` (`null` = top level), `connectionId?`, `offset?`, `limit?` | `{ data: [{ id, folderId, name, slug, description?, model, inputFormat, outputFormat, hasInputSchema, hasOutputSchema }], page }` (effective formats) |
+| `get_endpoint` | `read` | `id` (id or slug) | `{ data: Endpoint }` incl. `systemPrompt`, `params`, `inputFormat`, `outputFormat`, `inputSchema`, `outputSchema` |
+| `execute_endpoint` | `endpoints:execute` | `id` (id or slug), `input?` (a string for text input; any JSON for json input, default `{}`) | `{ data: { executionId, endpointId, status, result, model, finishReason, usage, cost, costSource, durationMs } }` |
+
+Failures are tool errors with the REST body (`validation_error`,
+`provider_error`, `provider_timeout`, `conflict`, … with
+`details.executionId`). A folder-bound connection (`/api/mcp/folders/{id}`)
+sees and calls every endpoint in that subtree; tube-bound connections do
+not offer the endpoint tools. A cancelled MCP call aborts the provider call
+(recorded as a failed execution).
+
+### Execution history
+
+Needs `read`. Executions are listed newest first; a scoped key only sees
+executions of endpoints in its scope (asking for an out-of-scope endpoint,
+or getting one of its executions, is `404`). Executions are deleted with
+their endpoint (also by a recursive folder delete).
+
+| REST | |
+| --- | --- |
+| `GET /api/ai/executions?endpointId=&status=&actor=&model=&from=&to=&q=&offset=&limit=` | paginated list over all accessible endpoints |
+| `GET /api/ai/endpoints/{id\|slug}/executions?…` | the same, for one endpoint |
+| `GET /api/ai/executions/{id}` | one execution with every detail (system-prompt snapshot, raw provider response, …) |
+
+Filters: `endpointId` (id or slug, comma list for several), `status`
+(`succeeded`, `failed`; comma list), `actor` (the caller exactly as stored,
+e.g. `api_key:ci`, `user:admin`), `model` (requested model), `from`
+(inclusive) / `to` (exclusive) as ISO datetimes — a plain date
+(`2026-11-28`) means the start of that UTC day for `from` and includes the
+whole day for `to` — and `q`, a case-insensitive text search over the input,
+the result and the error message. List entries leave out `systemPrompt` and
+`rawResponse`; `page.total` counts all matches.
+
+```bash
+curl "$URL/api/ai/executions?status=failed&q=invoice&limit=20" -H "Authorization: Bearer $KEY"
+# → { "data": [{ "id", "endpointId", "endpointSlug", "actor", "status", "input", "result"?,
+#      "model", "responseModel", "usage", "cost", "durationMs", "error", "createdAt", … }],
+#    "page": { "offset": 0, "limit": 20, "total": 1 } }
+```
 
 ## Media (S3)
 

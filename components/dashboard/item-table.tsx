@@ -1,8 +1,6 @@
-import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
 import Link from "next/link"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
 import {
   Table,
   TableBody,
@@ -17,7 +15,7 @@ import type { Item } from "@mcpocket/core/domain/schemas"
 
 import { ItemRow } from "./item-row"
 import { ItemStatusBadge } from "./item-status"
-import { PageSizeSelect } from "./page-size-select"
+import { ListPagination } from "./list-pagination"
 import { UtcTime } from "./utc-time"
 
 const MAX_TAGS = 3
@@ -111,83 +109,12 @@ export function ItemTable({
           </TableBody>
         </Table>
       </div>
-      <Pagination pathname={pathname} query={query} page={page} />
+      <ListPagination
+        page={page.page}
+        count={page.data.length}
+        current={query.page}
+        hrefFor={(patch) => tubeViewHref(pathname, query, patch)}
+      />
     </div>
-  )
-}
-
-function Pagination({
-  pathname,
-  query,
-  page,
-}: {
-  pathname: string
-  query: TubeViewQuery
-  page: PageResult<Item>
-}) {
-  const { offset, limit, total } = page.page
-  const pages = Math.max(1, Math.ceil(total / limit))
-  const from = total === 0 ? 0 : offset + 1
-  const to = Math.min(offset + page.data.length, total)
-  const prev = query.page > 1 ? Math.min(query.page - 1, pages) : null
-  const next = query.page < pages ? query.page + 1 : null
-
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-      <span className="tabular-nums" data-testid="page-range">
-        {from}–{to} of {total}
-      </span>
-      <div className="flex items-center gap-2">
-        <PageSizeSelect pathname={pathname} query={query} />
-        <span className="tabular-nums">
-          Page {Math.min(query.page, pages)} / {pages}
-        </span>
-        <PageLink
-          href={
-            prev === null ? null : tubeViewHref(pathname, query, { page: prev })
-          }
-          label="Previous page"
-        >
-          <ChevronLeftIcon />
-        </PageLink>
-        <PageLink
-          href={
-            next === null ? null : tubeViewHref(pathname, query, { page: next })
-          }
-          label="Next page"
-        >
-          <ChevronRightIcon />
-        </PageLink>
-      </div>
-    </div>
-  )
-}
-
-function PageLink({
-  href,
-  label,
-  children,
-}: {
-  href: string | null
-  label: string
-  children: React.ReactNode
-}) {
-  if (!href) {
-    return (
-      <Button size="icon-sm" variant="outline" disabled aria-label={label}>
-        {children}
-      </Button>
-    )
-  }
-  return (
-    <Button
-      size="icon-sm"
-      variant="outline"
-      aria-label={label}
-      render={<Link href={href} scroll={false} />}
-      nativeButton={false}
-    >
-      {children}
-    </Button>
   )
 }

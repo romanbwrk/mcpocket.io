@@ -30,7 +30,10 @@ import * as tubeMcpRoute from "@/app/api/mcp/tubes/[tubeId]/route"
 import { resetStorageSingleton } from "@mcpocket/core/storage"
 
 import { handleStreamableHttp } from "@mcpocket/core/mcp/http"
-import { legacySseSessionCount, openLegacySseSession } from "@mcpocket/core/mcp/sse"
+import {
+  legacySseSessionCount,
+  openLegacySseSession,
+} from "@mcpocket/core/mcp/sse"
 import { defineTool, mcpTools } from "@mcpocket/core/mcp/tools"
 import {
   resolveConnectionScope,
@@ -545,7 +548,7 @@ describe("folder-scoped connections", () => {
       id: "scoped",
       access: {
         role: "operator" as const,
-        scope: { folderIds: [child], tubeIds: [] },
+        scope: { folderIds: [child], tubeIds: [], endpointIds: [] },
       },
     }
     // the parent is visible to the key (ancestor) but not accessible
@@ -556,7 +559,11 @@ describe("folder-scoped connections", () => {
       kind: "folder",
       id: child,
     })
-    expect(ok.actor.access?.scope).toEqual({ folderIds: [child], tubeIds: [] })
+    expect(ok.actor.access?.scope).toEqual({
+      folderIds: [child],
+      tubeIds: [],
+      endpointIds: [],
+    })
   })
 
   it("legacy SSE ?folderId= and stdio MCPOCKET_FOLDER_ID", async () => {

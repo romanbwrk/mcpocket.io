@@ -344,6 +344,7 @@ function initialFields(key: ApiKeyView | null): KeyFormFields {
     scopeMode: key?.scope ? "selected" : "all",
     folderIds: key?.scope?.folderIds ?? [],
     tubeIds: key?.scope?.tubeIds ?? [],
+    endpointIds: key?.scope?.endpointIds ?? [],
     agentId: key?.agentId ?? "",
     rateLimit:
       key?.rateLimitPerMinute === null || key === null

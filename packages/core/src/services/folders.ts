@@ -4,16 +4,27 @@ import type { Actor } from "../domain/actor"
 import { ConflictError, NotFoundError } from "../domain/errors"
 import { PageInputSchema, type PageResult } from "../domain/pagination"
 import {
-  FolderSchema,
-  IdSchema,
-  type Folder,
-  type Tube,
-} from "../domain/schemas"
+  emptyLeafSets,
+  LEAF_KIND_META,
+  LEAF_KINDS,
+  toLeafLists,
+  type FolderLeaf,
+  type LeafKind,
+  type LeafLists,
+  type LeafSets,
+} from "../domain/leaf-kinds"
+import { FolderSchema, IdSchema, type Folder } from "../domain/schemas"
 import type { Patch, Repositories } from "../storage"
 
 import { createAccessControl } from "./access"
 import type { ServiceContext } from "./context"
-import { emit, folderEvent, transact, tubeEvent } from "./events"
+import { emit, folderEvent, transact } from "./events"
+import {
+  countFolderLeaves,
+  deleteFolderLeaves,
+  describeLeafCounts,
+  listAllLeaves,
+} from "./leaves"
 
 const NameSchema = FolderSchema.shape.name
 const DescriptionSchema = z.string().max(2000)
@@ -45,17 +56,18 @@ export const ListFoldersInputSchema = PageInputSchema.extend({
 })
 export type ListFoldersInput = z.input<typeof ListFoldersInputSchema>
 
-/** Folder with its nested subfolders and the tubes it directly contains (leaves). */
+/**
+ * Folder with its nested subfolders and the leaves it directly contains,
+ * one list per leaf kind (`tubes`, …; see `domain/leaf-kinds.ts`).
+ */
 export type FolderTreeNode = Folder & {
   children: FolderTreeNode[]
-  tubes: Tube[]
-}
+} & LeafLists
 
-/** The whole explorer: folder tree plus the top-level tubes (no folder). */
+/** The whole explorer: folder tree plus the top-level leaves (no folder). */
 export type Hierarchy = {
   folders: FolderTreeNode[]
-  tubes: Tube[]
-}
+} & LeafLists
 
 export type FolderService = ReturnType<typeof createFolderService>
 
@@ -159,9 +171,9 @@ export function createFolderService(ctx: ServiceContext, actor: Actor) {
     },
 
     /**
-     * Deletes an empty folder (no subfolders, no tubes). With
-     * `recursive: true` the whole subtree goes too: subfolders, their tubes
-     * and every item in those tubes.
+     * Deletes an empty folder (no subfolders, no leaves of any kind). With
+     * `recursive: true` the whole subtree goes too: subfolders and their
+     * leaves with everything belonging to them (e.g. a tube's items).
      */
     async delete(id: string, options?: { recursive?: boolean }): Promise<void> {
       ac.require("structure:manage")
@@ -169,14 +181,26 @@ export function createFolderService(ctx: ServiceContext, actor: Actor) {
         const folder = await requireFolder(repos, id)
         ac.assertFolderWritable(await ac.view(repos), id)
         if (!options?.recursive) {
-          const [subfolders, tubes] = await Promise.all([
+          const [subfolders, leaves] = await Promise.all([
             repos.folders.count({ parentId: id }),
-            repos.tubes.count({ folderId: id }),
+            countFolderLeaves(repos, id),
           ])
-          if (subfolders > 0 || tubes > 0) {
+          if (subfolders > 0 || LEAF_KINDS.some((kind) => leaves[kind] > 0)) {
+            const counts = [
+              `${subfolders} subfolder(s)`,
+              ...describeLeafCounts(leaves),
+            ]
             throw new ConflictError(
-              `Folder "${id}" is not empty (${subfolders} subfolder(s), ${tubes} tube(s))`,
-              { subfolders, tubes }
+              `Folder "${id}" is not empty (${counts.join(", ")})`,
+              {
+                subfolders,
+                ...Object.fromEntries(
+                  LEAF_KINDS.map((kind) => [
+                    LEAF_KIND_META[kind].treeKey,
+                    leaves[kind],
+                  ])
+                ),
+              }
             )
           }
           await repos.folders.delete(id)
@@ -192,15 +216,7 @@ export function createFolderService(ctx: ServiceContext, actor: Actor) {
         }
         const at = now()
         for (const f of subtree.reverse()) {
-          for (const tube of await repos.tubes.list({ folderId: f.id })) {
-            const items = await repos.items.list({
-              tubeId: tube.id,
-              includeDeleted: true,
-            })
-            for (const item of items) await repos.items.delete(item.id)
-            await repos.tubes.delete(tube.id)
-            emit(ctx, tubeEvent(actor, "tube.deleted", tube, at))
-          }
+          await deleteFolderLeaves(ctx, actor, repos, f.id, at)
           await repos.folders.delete(f.id)
           emit(ctx, folderEvent(actor, "folder.deleted", f, at))
         }
@@ -208,7 +224,7 @@ export function createFolderService(ctx: ServiceContext, actor: Actor) {
     },
 
     /**
-     * Full nested hierarchy with tubes as leaves, built in memory. Scoped
+     * Full nested hierarchy with leaves (tubes, …), built in memory. Scoped
      * callers get their visible part: accessible subtrees plus the ancestor
      * folders leading to them.
      */
@@ -216,21 +232,25 @@ export function createFolderService(ctx: ServiceContext, actor: Actor) {
       return (await service.hierarchy()).folders
     },
 
-    /** `tree()` plus the visible top-level tubes (those without a folder). */
+    /** `tree()` plus the visible top-level leaves (those without a folder). */
     async hierarchy(): Promise<Hierarchy> {
       ac.require("read")
-      let [folders, tubes] = await Promise.all([
+      let [folders, leaves] = await Promise.all([
         storage.folders.list(),
-        storage.tubes.list(),
+        listAllLeaves(storage),
       ])
       if (ac.restricted) {
         const scope = await ac.view()
         folders = folders.filter((f) => scope.canSeeFolder(f.id))
-        tubes = tubes.filter((t) => scope.canAccessTube(t))
+        leaves = filterLeafSets(leaves, (kind, leaf) =>
+          scope.canAccessLeaf(kind, leaf)
+        )
       }
       return {
-        folders: buildFolderTree(folders, tubes),
-        tubes: tubes.filter((t) => t.folderId === null),
+        folders: buildFolderTree(folders, leaves),
+        ...toLeafLists(
+          filterLeafSets(leaves, (_, leaf) => leaf.folderId === null)
+        ),
       }
     },
   }
@@ -260,20 +280,41 @@ async function assertNotDescendant(
   }
 }
 
+/** Keeps the leaves (of every kind) for which `keep` holds. */
+function filterLeafSets(
+  sets: LeafSets,
+  keep: (kind: LeafKind, leaf: FolderLeaf) => boolean
+): LeafSets {
+  const out: Record<string, FolderLeaf[]> = {}
+  for (const kind of LEAF_KINDS) {
+    out[kind] = (sets[kind] as FolderLeaf[]).filter((leaf) => keep(kind, leaf))
+  }
+  return out as unknown as LeafSets
+}
+
 /**
  * Builds the nested tree; folders whose parent is missing become roots.
- * Tubes are attached to their folder (top-level tubes and tubes of unknown
- * folders are not part of it).
+ * Leaves are attached to their folder (top-level leaves and leaves of
+ * unknown folders are not part of it). Kinds missing from `leaves` get
+ * empty lists.
  */
 export function buildFolderTree(
   folders: Folder[],
-  tubes: Tube[] = []
+  leaves: Partial<LeafSets> = {}
 ): FolderTreeNode[] {
   const nodes = new Map<string, FolderTreeNode>(
-    folders.map((f) => [f.id, { ...f, children: [], tubes: [] }])
+    folders.map((f) => [
+      f.id,
+      { ...f, children: [], ...toLeafLists(emptyLeafSets()) },
+    ])
   )
-  for (const tube of tubes) {
-    if (tube.folderId !== null) nodes.get(tube.folderId)?.tubes.push(tube)
+  for (const kind of LEAF_KINDS) {
+    const key = LEAF_KIND_META[kind].treeKey
+    for (const leaf of leaves[kind] ?? []) {
+      if (leaf.folderId === null) continue
+      const node = nodes.get(leaf.folderId)
+      if (node) (node[key] as (typeof leaf)[]).push(leaf)
+    }
   }
   const roots: FolderTreeNode[] = []
   for (const node of nodes.values()) {

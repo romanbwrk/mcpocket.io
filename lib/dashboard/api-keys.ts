@@ -93,6 +93,8 @@ export function scopeSummary(
       `${scope.folderIds.length} folder${scope.folderIds.length === 1 ? "" : "s"}`,
     scope.tubeIds.length > 0 &&
       `${scope.tubeIds.length} tube${scope.tubeIds.length === 1 ? "" : "s"}`,
+    scope.endpointIds.length > 0 &&
+      `${scope.endpointIds.length} endpoint${scope.endpointIds.length === 1 ? "" : "s"}`,
   ].filter(Boolean)
   return { label: parts.join(", ") || "Nothing", paths }
 }
@@ -105,6 +107,8 @@ export type KeyFormFields = {
   scopeMode: "all" | "selected"
   folderIds: string[]
   tubeIds: string[]
+  /** Single endpoint grants (no picker yet: kept as they are on edit). */
+  endpointIds: string[]
   agentId: string
   /** "" = server default */
   rateLimit: string
@@ -126,7 +130,11 @@ export function keyFormInput(
   const scope =
     fields.role === "admin" || fields.scopeMode === "all"
       ? null
-      : { folderIds: fields.folderIds, tubeIds: fields.tubeIds }
+      : {
+          folderIds: fields.folderIds,
+          tubeIds: fields.tubeIds,
+          endpointIds: fields.endpointIds,
+        }
   const clear = editing ? null : undefined
   const input: Record<string, unknown> = {
     ...(!editing && {

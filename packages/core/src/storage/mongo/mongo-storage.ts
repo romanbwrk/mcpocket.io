@@ -13,6 +13,13 @@ import {
 import type { z } from "zod"
 
 import {
+  executionSearchNeedle,
+  executionSearchText,
+} from "../../domain/ai-executions"
+import {
+  AiConnectionSchema,
+  AiEndpointSchema,
+  AiExecutionSchema,
   ApiKeyRecordSchema,
   AuditEventSchema,
   FolderSchema,
@@ -27,6 +34,8 @@ import { assertWorkspace as assertSlug } from "../../workspace"
 import { DuplicateIdError, StorageError } from "../errors"
 import { Mutex } from "../mutex"
 import type {
+  AiEndpointQuery,
+  AiExecutionQuery,
   AuditQuery,
   FolderQuery,
   HistoryQuery,
@@ -85,6 +94,10 @@ type Cond =
   | { kind: "in"; field: string; values: string[] }
   | { kind: "notDeleted" }
   | { kind: "dueBefore"; ms: number }
+  /** `createdAt` in `[fromMs, toMs)` (either bound optional). */
+  | { kind: "created"; fromMs?: number; toMs?: number }
+  /** Lower-cased substring of the execution search text (`_searchText`). */
+  | { kind: "text"; needle: string }
 
 type CollectionDef<T> = {
   collection: string
@@ -144,6 +157,26 @@ export const COLLECTIONS = {
     schema: WebhookDeliverySchema,
     indexes: [{ webhookId: 1 }, { status: 1, _nextAttemptMs: 1 }],
   }),
+  aiConnections: def({
+    collection: "ai_connections",
+    schema: AiConnectionSchema,
+    indexes: [],
+  }),
+  aiEndpoints: def({
+    collection: "ai_endpoints",
+    schema: AiEndpointSchema,
+    indexes: [{ folderId: 1, ...ORDER }, { connectionId: 1 }, { slug: 1 }],
+  }),
+  aiExecutions: def({
+    collection: "ai_executions",
+    schema: AiExecutionSchema,
+    indexes: [
+      { endpointId: 1, ...ORDER },
+      { status: 1, ...ORDER },
+      { actor: 1 },
+      { model: 1 },
+    ],
+  }),
 } satisfies { [K in CollectionKey]: CollectionDef<EntityOf<K>> }
 
 /** Holds the per-collection `_seq` counters. */
@@ -172,6 +205,7 @@ const META_FIELDS = [
   "_seq",
   "_createdMs",
   "_nextAttemptMs",
+  "_searchText",
 ]
 
 /** Entity → stored document (entity fields + tenant + derived sort/filter fields). */
@@ -190,8 +224,18 @@ export function toDoc(
     const next = entity.nextAttemptAt as string | null
     doc._nextAttemptMs = next === null ? null : ms(next)
   }
+  if (isExecution(entity)) {
+    doc._searchText = executionSearchText(entity as never)
+  }
   return doc
 }
+
+/** AI executions carry a derived `_searchText` (text search, ai-endpoints/05). */
+const isExecution = (entity: Entity) =>
+  "endpointId" in entity && "systemPrompt" in entity && "status" in entity
+
+const escapeRegex = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 
 function fromDoc<T>(doc: Document): T {
   const entity: Document = { ...doc }
@@ -263,6 +307,15 @@ function toFilter(workspace: string, conds: Cond[]): Filter<Document> {
         return { deletedAt: null }
       case "dueBefore":
         return { _nextAttemptMs: { $ne: null, $lte: c.ms } }
+      case "created":
+        return {
+          _createdMs: {
+            ...(c.fromMs !== undefined && { $gte: c.fromMs }),
+            ...(c.toMs !== undefined && { $lt: c.toMs }),
+          },
+        }
+      case "text":
+        return { _searchText: { $regex: escapeRegex(c.needle) } }
     }
   })
   const scope: Filter<Document> = { [WORKSPACE_FIELD]: workspace }
@@ -282,6 +335,15 @@ function matches(entity: Record<string, unknown>, conds: Cond[]): boolean {
         const next = entity.nextAttemptAt as string | null | undefined
         return next != null && ms(next) <= c.ms
       }
+      case "created": {
+        const created = ms(entity.createdAt as string)
+        return (
+          (c.fromMs === undefined || created >= c.fromMs) &&
+          (c.toMs === undefined || created < c.toMs)
+        )
+      }
+      case "text":
+        return executionSearchText(entity as never).includes(c.needle)
     }
   })
 }
@@ -418,6 +480,9 @@ export class MongoStorage implements Storage {
   readonly audit: Storage["audit"]
   readonly webhooks: Storage["webhooks"]
   readonly webhookDeliveries: Storage["webhookDeliveries"]
+  readonly aiConnections: Storage["aiConnections"]
+  readonly aiEndpoints: Storage["aiEndpoints"]
+  readonly aiExecutions: Storage["aiExecutions"]
 
   /** This workspace's write lock (views are cached, one per workspace). */
   private readonly mutex = new Mutex()
@@ -496,6 +561,41 @@ export class MongoStorage implements Storage {
       ...this.crud("webhooks"),
       list: (q: Page = {}) => this.list("webhooks", [], 1, q),
       count: () => this.count("webhooks", []),
+    }
+
+    this.aiConnections = {
+      ...this.crud("aiConnections"),
+      list: (q: Page = {}) => this.list("aiConnections", [], 1, q),
+      count: () => this.count("aiConnections", []),
+    }
+
+    this.aiEndpoints = {
+      ...this.crud("aiEndpoints"),
+      list: (q: AiEndpointQuery = {}) =>
+        this.list("aiEndpoints", this.endpointConds(q), 1, q),
+      count: (q: AiEndpointQuery = {}) =>
+        this.count("aiEndpoints", this.endpointConds(q)),
+      findBySlug: async (slug) => {
+        const conds = new Conds().eq("slug", slug).list
+        const [first] = await this.list("aiEndpoints", conds, 1, { limit: 1 })
+        return first ?? null
+      },
+    }
+
+    this.aiExecutions = {
+      ...this.crud("aiExecutions"),
+      list: (q: AiExecutionQuery = {}) =>
+        this.list("aiExecutions", this.executionConds(q), -1, q),
+      count: (q: AiExecutionQuery = {}) =>
+        this.count("aiExecutions", this.executionConds(q)),
+      deleteByEndpoint: (endpointId) =>
+        this.write(async () => {
+          const conds = new Conds().eq("endpointId", endpointId).list
+          const executions = await this.list("aiExecutions", conds, 1, {})
+          const remove = this.crud("aiExecutions").delete
+          for (const e of executions) await remove(e.id)
+          return executions.length
+        }),
     }
 
     this.webhookDeliveries = {
@@ -841,6 +941,30 @@ export class MongoStorage implements Storage {
 
   private tubeConds(q: TubeQuery): Cond[] {
     return new Conds().eq("folderId", q.folderId).list
+  }
+
+  private endpointConds(q: AiEndpointQuery): Cond[] {
+    return new Conds()
+      .eq("folderId", q.folderId)
+      .eq("connectionId", q.connectionId).list
+  }
+
+  private executionConds(q: AiExecutionQuery): Cond[] {
+    const conds = new Conds()
+      .oneOf("endpointId", q.endpointId)
+      .oneOf("status", q.status)
+      .eq("actor", q.actor)
+      .eq("model", q.model)
+    if (q.from !== undefined || q.to !== undefined) {
+      conds.add({
+        kind: "created",
+        ...(q.from !== undefined && { fromMs: ms(q.from) }),
+        ...(q.to !== undefined && { toMs: ms(q.to) }),
+      })
+    }
+    const needle = executionSearchNeedle(q.text)
+    if (needle !== undefined) conds.add({ kind: "text", needle })
+    return conds.list
   }
 
   private itemConds(q: ItemQuery): Cond[] {

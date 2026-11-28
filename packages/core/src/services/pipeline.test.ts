@@ -4,6 +4,7 @@ import path from "node:path"
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
+import { makeScope, type AccessScope } from "../domain/access"
 import type { Actor } from "../domain/actor"
 import type { Tube } from "../domain/schemas"
 import { narrowActor } from "../mcp/connection-scope"
@@ -222,7 +223,7 @@ describe("tube pipeline settings", () => {
   })
 
   it("lets a tube-scoped agent hand off only to the tube's nextTubeIds", async () => {
-    const bindTo = (scope: { folderIds: string[]; tubeIds: string[] } | null) =>
+    const bindTo = (scope: AccessScope | null) =>
       createServices(
         ctx,
         narrowActor(
@@ -247,7 +248,7 @@ describe("tube pipeline settings", () => {
     await admin().tubes.update(prompts.id, { nextTubeIds: [images.id] })
     // Declared, but the key itself only reaches the prompts tube.
     await expect(
-      bindTo({ folderIds: [], tubeIds: [prompts.id] }).processing.complete(id, {
+      bindTo(makeScope({ tubeIds: [prompts.id] })).processing.complete(id, {
         next: { tubeId: images.id, payload: {} },
       })
     ).rejects.toMatchObject({ code: "not_found" })

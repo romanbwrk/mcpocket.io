@@ -134,6 +134,8 @@ describe("seed", () => {
     await resetJsonDataDir(dataDir, seed)
 
     expect((await readdir(dataDir)).sort()).toEqual([
+      "ai-endpoints.json",
+      "ai-executions.json",
       "folders.json",
       "history.json",
       "items.json",

@@ -14,12 +14,18 @@ import { requireMongoUri, type StorageConfig } from "./index"
 import { replaceSqliteDataset } from "./sqlite/dataset"
 
 /**
- * Access/config collections (API keys, audit log, webhook subscriptions)
+ * Access/config collections (API keys, audit log, webhook subscriptions,
+ * AI provider connections)
  * survive a re-seed unless the seed file itself provides entries for them:
  * seeding resets demo data, not who may access the server or who gets
  * notified. The webhook outbox is reset (it refers to the old items).
  */
-const ACCESS_COLLECTIONS: CollectionName[] = ["apiKeys", "audit", "webhooks"]
+const ACCESS_COLLECTIONS: CollectionName[] = [
+  "apiKeys",
+  "audit",
+  "webhooks",
+  "aiConnections",
+]
 
 /** Reads and validates a seed file (also checks that references resolve). */
 export async function loadSeed(seedFile: string): Promise<Dataset> {
@@ -40,6 +46,9 @@ function assertReferentialIntegrity({
   tubes,
   items,
   history,
+  aiConnections,
+  aiEndpoints,
+  aiExecutions,
 }: Dataset): void {
   const problems: string[] = []
   const unique = (kind: string, ids: string[]) => {
@@ -75,6 +84,30 @@ function assertReferentialIntegrity({
   for (const t of tubes) {
     if (t.folderId !== null && !folderIds.has(t.folderId))
       problems.push(`tube ${t.id}: unknown folderId ${t.folderId}`)
+  }
+  const endpointIds = unique(
+    "endpoint",
+    aiEndpoints.map((e) => e.id)
+  )
+  unique(
+    "endpoint slug",
+    aiEndpoints.map((e) => e.slug)
+  )
+  const connectionIds = new Set(aiConnections.map((c) => c.id))
+  for (const e of aiEndpoints) {
+    if (e.folderId !== null && !folderIds.has(e.folderId))
+      problems.push(`endpoint ${e.id}: unknown folderId ${e.folderId}`)
+    // Connections survive a re-seed: only checked when the seed has some.
+    if (connectionIds.size > 0 && !connectionIds.has(e.connectionId))
+      problems.push(`endpoint ${e.id}: unknown connectionId ${e.connectionId}`)
+  }
+  unique(
+    "execution",
+    aiExecutions.map((x) => x.id)
+  )
+  for (const x of aiExecutions) {
+    if (!endpointIds.has(x.endpointId))
+      problems.push(`execution ${x.id}: unknown endpointId ${x.endpointId}`)
   }
   for (const i of items) {
     if (!tubeIds.has(i.tubeId))

@@ -1,9 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks"
 
 import { actorToString, type Actor } from "../domain/actor"
-import type { Folder, Item, Tube } from "../domain/schemas"
+import type { AiEndpoint, Folder, Item, Tube } from "../domain/schemas"
 import type {
   DomainEventInput,
+  EndpointEvent,
   FolderEvent,
   ItemEvent,
   TubeEvent,
@@ -111,5 +112,20 @@ export function tubeEvent(
     actor: actorToString(actor),
     tubeId: tube.id,
     folderId: tube.folderId,
+  }
+}
+
+export function endpointEvent(
+  actor: Actor,
+  type: EndpointEvent["type"],
+  endpoint: AiEndpoint,
+  at: string
+): Omit<EndpointEvent, "seq"> {
+  return {
+    type,
+    at,
+    actor: actorToString(actor),
+    endpointId: endpoint.id,
+    folderId: endpoint.folderId,
   }
 }

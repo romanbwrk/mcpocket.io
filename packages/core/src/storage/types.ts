@@ -1,4 +1,8 @@
 import type {
+  AiConnection,
+  AiEndpoint,
+  AiExecution,
+  AiExecutionStatus,
   ApiKeyRecord,
   AuditEvent,
   Folder,
@@ -137,6 +141,57 @@ export interface WebhookDeliveryRepo extends CrudRepo<WebhookDelivery> {
   ): Promise<number>
 }
 
+/** AI provider connections (ai-endpoints/02). Ordering: `createdAt` ascending. */
+export interface AiConnectionRepo extends CrudRepo<AiConnection> {
+  list(query?: Page): Promise<AiConnection[]>
+  count(): Promise<number>
+}
+
+export type AiEndpointQuery = Page & {
+  /** `null` selects top-level endpoints (no folder); omit for all. */
+  folderId?: string | null
+  /** Only endpoints calling this provider connection. */
+  connectionId?: string
+}
+
+/** AI endpoints (ai-endpoints/03). Ordering: `createdAt` ascending. */
+export interface AiEndpointRepo extends CrudRepo<AiEndpoint> {
+  list(query?: AiEndpointQuery): Promise<AiEndpoint[]>
+  count(query?: Omit<AiEndpointQuery, keyof Page>): Promise<number>
+  /** The endpoint with this slug (unique per workspace), if any. */
+  findBySlug(slug: string): Promise<AiEndpoint | null>
+}
+
+export type AiExecutionQuery = Page & {
+  /** One endpoint, or any of several (e.g. those in an API key's scope). */
+  endpointId?: string | string[]
+  status?: AiExecutionStatus | AiExecutionStatus[]
+  /** Caller, exactly as stored (`actorToString`). */
+  actor?: string
+  /** Requested model, exactly. */
+  model?: string
+  /** `createdAt >= from` (ISO timestamp). */
+  from?: string
+  /** `createdAt < to` (ISO timestamp). */
+  to?: string
+  /**
+   * Case-insensitive substring of the input / result / error message
+   * (`executionSearchText`).
+   */
+  text?: string
+}
+
+/**
+ * AI endpoint executions (ai-endpoints/04). Ordering: newest first
+ * (`createdAt` desc, ties: last created first).
+ */
+export interface AiExecutionRepo extends CrudRepo<AiExecution> {
+  list(query?: AiExecutionQuery): Promise<AiExecution[]>
+  count(query?: Omit<AiExecutionQuery, keyof Page>): Promise<number>
+  /** Deletes every execution of an endpoint; returns how many. */
+  deleteByEndpoint(endpointId: string): Promise<number>
+}
+
 export interface Repositories {
   readonly folders: FolderRepo
   readonly tubes: TubeRepo
@@ -146,6 +201,9 @@ export interface Repositories {
   readonly audit: AuditRepo
   readonly webhooks: WebhookRepo
   readonly webhookDeliveries: WebhookDeliveryRepo
+  readonly aiConnections: AiConnectionRepo
+  readonly aiEndpoints: AiEndpointRepo
+  readonly aiExecutions: AiExecutionRepo
 }
 
 export type StorageDriver = "json" | "sqlite" | "mongo"

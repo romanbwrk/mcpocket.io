@@ -61,17 +61,20 @@ function toIssues(errors: ErrorObject[] | null | undefined): JsonSchemaIssue[] {
 const cache = new Map<string, ValidateFunction>()
 const CACHE_LIMIT = 500
 
-function compile(schema: Record<string, unknown>): ValidateFunction {
+function compile(
+  schema: Record<string, unknown>,
+  field = "schemaDefinition"
+): ValidateFunction {
   const key = JSON.stringify(schema)
   const hit = cache.get(key)
   if (hit) return hit
   const ajv = ajvFor(schema)
   if (!ajv.validateSchema(schema)) {
     throw new ValidationError(
-      "schemaDefinition is not a valid JSON Schema",
+      `${field} is not a valid JSON Schema`,
       toIssues(ajv.errors).map((i) => ({
         ...i,
-        path: `schemaDefinition${i.path.replaceAll("/", ".")}`,
+        path: `${field}${i.path.replaceAll("/", ".")}`,
       }))
     )
   }
@@ -79,9 +82,9 @@ function compile(schema: Record<string, unknown>): ValidateFunction {
   try {
     validate = ajv.compile(schema)
   } catch (error) {
-    throw new ValidationError("schemaDefinition is not a valid JSON Schema", [
+    throw new ValidationError(`${field} is not a valid JSON Schema`, [
       {
-        path: "schemaDefinition",
+        path: field,
         message: error instanceof Error ? error.message : String(error),
         keyword: "compile",
       },
@@ -92,9 +95,15 @@ function compile(schema: Record<string, unknown>): ValidateFunction {
   return validate
 }
 
-/** Throws `ValidationError` (→ 400) unless `schema` is a compilable JSON Schema. */
-export function assertValidJsonSchema(schema: Record<string, unknown>): void {
-  compile(schema)
+/**
+ * Throws `ValidationError` (→ 400) unless `schema` is a compilable JSON
+ * Schema; `field` names it in the message and issue paths.
+ */
+export function assertValidJsonSchema(
+  schema: Record<string, unknown>,
+  field = "schemaDefinition"
+): void {
+  compile(schema, field)
 }
 
 /** Validates `data` against `schema`; returns `[]` when valid. */

@@ -14,7 +14,7 @@ import type {
   ShareTarget,
 } from "@/lib/dashboard/share"
 import { API_KEY_QUERY_PARAM } from "@mcpocket/core/api/auth"
-import { ROLE_META } from "@mcpocket/core/domain/access"
+import { makeScope, ROLE_META } from "@mcpocket/core/domain/access"
 import { ValidationError } from "@mcpocket/core/domain/errors"
 import { publicOrigin, type Services } from "@mcpocket/core/services"
 import type { ApiKeyView } from "@mcpocket/core/services/api-keys"
@@ -160,8 +160,8 @@ export async function createShareKeyAction(
       role: "readonly",
       scope:
         target.kind === "tube"
-          ? { folderIds: [], tubeIds: [target.id] }
-          : { folderIds: [target.id], tubeIds: [] },
+          ? makeScope({ tubeIds: [target.id] })
+          : makeScope({ folderIds: [target.id] }),
       secretVisibility: "always",
     })
     return buildLink(services, target, key.id)

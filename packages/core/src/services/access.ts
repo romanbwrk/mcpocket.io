@@ -1,15 +1,24 @@
 import {
   ADMIN_ACCESS,
   roleHasCapability,
+  scopeLeafIds,
   type Access,
   type Capability,
 } from "../domain/access"
 import type { Actor } from "../domain/actor"
 import { ForbiddenError, NotFoundError } from "../domain/errors"
+import {
+  LEAF_KIND_META,
+  LEAF_KINDS,
+  type FolderLeaf,
+  type LeafKind,
+  type LeafSets,
+} from "../domain/leaf-kinds"
 import type { Folder, Item, Tube } from "../domain/schemas"
 import type { Repositories } from "../storage"
 
 import type { ServiceContext } from "./context"
+import { listAllLeaves } from "./leaves"
 
 /**
  * THE permission check (ticket 16). Every application service asks this
@@ -18,8 +27,9 @@ import type { ServiceContext } from "./context"
  *
  * - Capability (role): missing → 403 `forbidden`.
  * - Scope: a scoped key reaches the folders in its scope with their whole
- *   subtree (inherited), plus single tubes. Entities outside the scope are
- *   reported as 404 `not_found` (their existence is not revealed). Ancestor
+ *   subtree (inherited), plus single leaves (tubes, … per leaf kind).
+ *   Entities outside the scope are reported as 404 `not_found` (their
+ *   existence is not revealed). Ancestor
  *   folders of the scope are *visible* (names, for navigation in lists and
  *   the tree) but not *accessible*: writes there → 403.
  * - Listings return only what the caller can see.
@@ -39,7 +49,8 @@ const CAPABILITY_LABEL: Record<Capability, string> = {
   "items:push": "push items",
   "items:manage": "update or delete items",
   "items:process": "process (claim/complete/fail/release) items",
-  "structure:manage": "manage folders and tubes",
+  "structure:manage": "manage folders, tubes and AI endpoints",
+  "endpoints:execute": "execute AI endpoints",
   "access:manage": "manage API keys and permissions",
 }
 
@@ -64,6 +75,9 @@ export type ScopeView = {
   canAccessFolder(id: string | null): boolean
   /** Accessible, or an ancestor of something accessible (navigation only). */
   canSeeFolder(id: string): boolean
+  /** Leaf granted on its own, or living in an accessible folder. */
+  canAccessLeaf(kind: LeafKind, leaf: FolderLeaf): boolean
+  /** `canAccessLeaf("tube", tube)`. */
   canAccessTube(tube: Pick<Tube, "id" | "folderId">): boolean
 }
 
@@ -71,13 +85,37 @@ const UNRESTRICTED: ScopeView = {
   unrestricted: true,
   canAccessFolder: () => true,
   canSeeFolder: () => true,
+  canAccessLeaf: () => true,
   canAccessTube: () => true,
 }
 
+/** What `buildScopeView` needs: the folder tree and the leaves, per kind. */
+export type ScopeInput = {
+  folders: Pick<Folder, "id" | "parentId">[]
+  leaves: Partial<LeafSets<Record<LeafKind, FolderLeaf>>>
+}
+
+/** Loads the folder tree and every leaf, for `buildScopeView`. */
+export async function loadScopeInput(
+  repos: Repositories
+): Promise<{ folders: Folder[]; leaves: LeafSets }> {
+  const [folders, leaves] = await Promise.all([
+    repos.folders.list(),
+    listAllLeaves(repos),
+  ])
+  return { folders, leaves }
+}
+
+/**
+ * Resolves a scope against the current tree. Folders in scope are
+ * accessible with their whole subtree; their ancestors, and the ancestors of
+ * every single leaf granted (`scope[scopeKey]` per leaf kind), are visible.
+ * Leaves of kinds missing from `leaves` still resolve by grant and folder,
+ * but their ancestors are not made visible.
+ */
 export function buildScopeView(
   access: Access,
-  folders: Pick<Folder, "id" | "parentId">[],
-  tubes: Pick<Tube, "id" | "folderId">[]
+  { folders, leaves }: ScopeInput
 ): ScopeView {
   const { scope } = access
   if (!scope || access.role === "admin") return UNRESTRICTED
@@ -100,7 +138,9 @@ export function buildScopeView(
     stack.push(...(childrenOf.get(id) ?? []))
   }
 
-  const scopedTubes = new Set(scope.tubeIds)
+  const granted = Object.fromEntries(
+    LEAF_KINDS.map((kind) => [kind, new Set(scopeLeafIds(scope, kind))])
+  ) as Record<LeafKind, Set<string>>
   const visible = new Set(accessible)
   const addAncestors = (folderId: string | null) => {
     const seen = new Set<string>()
@@ -112,17 +152,22 @@ export function buildScopeView(
     }
   }
   for (const id of accessible) addAncestors(parentOf.get(id) ?? null)
-  for (const tube of tubes) {
-    if (scopedTubes.has(tube.id)) addAncestors(tube.folderId)
+  for (const kind of LEAF_KINDS) {
+    for (const leaf of leaves[kind] ?? []) {
+      if (granted[kind].has(leaf.id)) addAncestors(leaf.folderId)
+    }
   }
+
+  const canAccessLeaf = (kind: LeafKind, leaf: FolderLeaf) =>
+    granted[kind].has(leaf.id) ||
+    (leaf.folderId !== null && accessible.has(leaf.folderId))
 
   return {
     unrestricted: false,
     canAccessFolder: (id) => id !== null && accessible.has(id),
     canSeeFolder: (id) => visible.has(id),
-    canAccessTube: (tube) =>
-      scopedTubes.has(tube.id) ||
-      (tube.folderId !== null && accessible.has(tube.folderId)),
+    canAccessLeaf,
+    canAccessTube: (tube) => canAccessLeaf("tube", tube),
   }
 }
 
@@ -133,15 +178,16 @@ export function createAccessControl(ctx: ServiceContext, actor: Actor) {
   const access = actorAccess(actor)
   const restricted = access.role !== "admin" && access.scope !== null
 
-  async function view(
-    repos: Pick<Repositories, "folders" | "tubes"> = ctx.storage
-  ): Promise<ScopeView> {
+  async function view(repos: Repositories = ctx.storage): Promise<ScopeView> {
     if (!restricted) return UNRESTRICTED
-    const [folders, tubes] = await Promise.all([
-      repos.folders.list(),
-      repos.tubes.list(),
-    ])
-    return buildScopeView(access, folders, tubes)
+    return buildScopeView(access, await loadScopeInput(repos))
+  }
+
+  /** 404 unless the leaf is in scope. */
+  function assertLeaf(scope: ScopeView, kind: LeafKind, leaf: FolderLeaf) {
+    if (!scope.canAccessLeaf(kind, leaf)) {
+      throw new NotFoundError(LEAF_KIND_META[kind].entity, leaf.id)
+    }
   }
 
   return {
@@ -176,9 +222,11 @@ export function createAccessControl(ctx: ServiceContext, actor: Actor) {
       )
     },
 
+    assertLeaf,
+
     /** 404 unless the tube is in scope. */
     assertTube(scope: ScopeView, tube: Tube): void {
-      if (!scope.canAccessTube(tube)) throw new NotFoundError("Tube", tube.id)
+      assertLeaf(scope, "tube", tube)
     },
 
     /** 404 unless the item's tube is in scope. */

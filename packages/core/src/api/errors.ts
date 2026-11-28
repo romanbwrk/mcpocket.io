@@ -21,6 +21,8 @@ const STATUS: Record<AppErrorCode, number> = {
   conflict: 409,
   payload_too_large: 413,
   rate_limited: 429,
+  provider_error: 502,
+  provider_timeout: 504,
   internal_error: 500,
 }
 

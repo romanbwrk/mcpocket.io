@@ -3,7 +3,12 @@ import { cookies } from "next/headers"
 
 import { DashboardShell } from "@/components/dashboard/dashboard-shell"
 import { getCurrentUser, getUserServices } from "@/lib/auth/server"
-import { toExplorerTree, toExplorerTubes } from "@/lib/dashboard/explorer"
+import {
+  toExplorerEndpoints,
+  toExplorerTree,
+  toExplorerTubes,
+} from "@/lib/dashboard/explorer"
+import { dashboardPermissions } from "@/lib/dashboard/permissions"
 
 export const metadata: Metadata = {
   title: { default: "Dashboard", template: "%s · MCPocket" },
@@ -27,6 +32,8 @@ export default async function DashboardLayout({
     <DashboardShell
       tree={toExplorerTree(hierarchy.folders)}
       rootTubes={toExplorerTubes(hierarchy.tubes)}
+      rootEndpoints={toExplorerEndpoints(hierarchy.endpoints)}
+      permissions={dashboardPermissions(services.actor.access)}
       username={user.username}
       defaultSidebarOpen={cookieStore.get("sidebar_state")?.value !== "false"}
     >

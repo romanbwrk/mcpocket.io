@@ -5,6 +5,9 @@ import path from "node:path"
 import { z } from "zod"
 
 import {
+  AiConnectionSchema,
+  AiEndpointSchema,
+  AiExecutionSchema,
   ApiKeyRecordSchema,
   AuditEventSchema,
   FolderSchema,
@@ -27,6 +30,9 @@ export const COLLECTION_FILES = {
   audit: "audit.json",
   webhooks: "webhooks.json",
   webhookDeliveries: "webhook-deliveries.json",
+  aiConnections: "ai-connections.json",
+  aiEndpoints: "ai-endpoints.json",
+  aiExecutions: "ai-executions.json",
 } as const satisfies Record<keyof Dataset, string>
 
 export type CollectionName = keyof typeof COLLECTION_FILES
@@ -40,6 +46,9 @@ const collectionSchemas = {
   audit: z.array(AuditEventSchema),
   webhooks: z.array(WebhookSchema),
   webhookDeliveries: z.array(WebhookDeliverySchema),
+  aiConnections: z.array(AiConnectionSchema),
+  aiEndpoints: z.array(AiEndpointSchema),
+  aiExecutions: z.array(AiExecutionSchema),
 } as const
 
 /**
@@ -124,6 +133,9 @@ export async function readDataset(dataDir: string): Promise<Dataset> {
     audit,
     webhooks,
     webhookDeliveries,
+    aiConnections,
+    aiEndpoints,
+    aiExecutions,
   ] = await Promise.all([
     readCollection(dataDir, "folders"),
     readCollection(dataDir, "tubes"),
@@ -133,6 +145,9 @@ export async function readDataset(dataDir: string): Promise<Dataset> {
     readCollection(dataDir, "audit"),
     readCollection(dataDir, "webhooks"),
     readCollection(dataDir, "webhookDeliveries"),
+    readCollection(dataDir, "aiConnections"),
+    readCollection(dataDir, "aiEndpoints"),
+    readCollection(dataDir, "aiExecutions"),
   ])
   return {
     folders,
@@ -143,6 +158,9 @@ export async function readDataset(dataDir: string): Promise<Dataset> {
     audit,
     webhooks,
     webhookDeliveries,
+    aiConnections,
+    aiEndpoints,
+    aiExecutions,
   }
 }
 

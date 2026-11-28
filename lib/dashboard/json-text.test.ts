@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest"
 
 import { historyDiff, previewJson } from "./history-diff"
-import { lineColumn, tokenizeJson, validatePayloadText } from "./json-text"
+import {
+  lineColumn,
+  tokenizeJson,
+  validateJsonText,
+  validatePayloadText,
+} from "./json-text"
 
 describe("tokenizeJson", () => {
   it("classifies tokens and round-trips the text", () => {
@@ -69,6 +74,38 @@ describe("validatePayloadText", () => {
 
   it("lineColumn is 1-based", () => {
     expect(lineColumn("ab\ncd", 4)).toEqual({ line: 2, column: 2 })
+  })
+})
+
+describe("validateJsonText", () => {
+  it("accepts any JSON value; empty text and syntax errors are parse issues", () => {
+    expect(validateJsonText('"hi"')).toEqual({ ok: true, value: "hi" })
+    expect(validateJsonText("[1, 2]")).toEqual({ ok: true, value: [1, 2] })
+    expect(validateJsonText("  ")).toMatchObject({ ok: false, kind: "parse" })
+    const broken = validateJsonText('{\n  "a": }')
+    expect(broken).toMatchObject({ ok: false, kind: "parse" })
+  })
+
+  it("reports schema issues with JSON Pointer paths", () => {
+    const schema = {
+      type: "object",
+      required: ["text"],
+      properties: { text: { type: "string" }, n: { type: "integer" } },
+    }
+    expect(validateJsonText('{"text":"x"}', schema)).toEqual({
+      ok: true,
+      value: { text: "x" },
+    })
+    const result = validateJsonText('{"n":"one"}', schema)
+    expect(result).toMatchObject({ ok: false, kind: "schema" })
+    if (!result.ok) {
+      expect(result.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ path: "" }),
+          expect.objectContaining({ path: "/n" }),
+        ])
+      )
+    }
   })
 })
 

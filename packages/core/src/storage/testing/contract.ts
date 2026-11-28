@@ -3,6 +3,9 @@ import { randomUUID } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 
 import type {
+  AiConnection,
+  AiEndpoint,
+  AiExecution,
   ApiKeyRecord,
   AuditEvent,
   Folder,
@@ -121,6 +124,69 @@ export const makeWebhook = (overrides: Partial<Webhook> = {}): Webhook => ({
   createdBy: "test",
   createdAt: at(0),
   updatedAt: at(0),
+  ...overrides,
+})
+
+export const makeAiConnection = (
+  overrides: Partial<AiConnection> = {}
+): AiConnection => ({
+  id: randomUUID(),
+  name: "provider",
+  adapter: "openai-compatible",
+  baseUrl: "https://example.com/v1",
+  apiKeyEncrypted: "v1.aaaa.bbbb.cccc",
+  apiKeyLast4: "cccc",
+  headers: {},
+  createdBy: "test",
+  createdAt: at(0),
+  updatedAt: at(0),
+  ...overrides,
+})
+
+export const makeAiEndpoint = (
+  overrides: Partial<AiEndpoint> = {}
+): AiEndpoint => {
+  const id = randomUUID()
+  return {
+    id,
+    folderId: null,
+    name: "endpoint",
+    slug: `ep-${id.slice(0, 8)}`,
+    systemPrompt: "You are helpful.",
+    connectionId: randomUUID(),
+    model: "openai/gpt-4o-mini",
+    createdAt: at(0),
+    updatedAt: at(0),
+    ...overrides,
+  }
+}
+
+export const makeAiExecution = (
+  overrides: Partial<AiExecution> = {}
+): AiExecution => ({
+  id: randomUUID(),
+  endpointId: randomUUID(),
+  endpointSlug: "summarize",
+  actor: "api_key:ci",
+  status: "succeeded",
+  input: { text: "hello" },
+  systemPrompt: "You are helpful.",
+  connectionId: randomUUID(),
+  connectionName: "provider",
+  adapter: "openai-compatible",
+  model: "openai/gpt-4o-mini",
+  responseModel: "openai/gpt-4o-mini",
+  structured: false,
+  rawResponse: { id: "chatcmpl-1" },
+  result: "hi",
+  finishReason: "stop",
+  usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+  cost: 0.001,
+  costSource: "provider",
+  durationMs: 12,
+  error: null,
+  createdAt: at(0),
+  completedAt: at(1),
   ...overrides,
 })
 
@@ -468,7 +534,7 @@ export function runStorageContract(
         ).rejects.toThrow()
         const updated = await storage.apiKeys.update(k1.id, {
           role: "operator",
-          scope: { folderIds: [randomUUID()], tubeIds: [] },
+          scope: { folderIds: [randomUUID()], tubeIds: [], endpointIds: [] },
         })
         expect(updated?.role).toBe("operator")
         expect(await storage.apiKeys.get(k1.id)).toEqual(updated)
@@ -520,6 +586,221 @@ export function runStorageContract(
         ).toMatchObject({ enabled: false })
         expect(await storage.webhooks.delete(w2.id)).toBe(true)
         expect(await storage.webhooks.get(w2.id)).toBeNull()
+      })
+    })
+
+    describe("aiEndpoints", () => {
+      it("CRUD, filters by folder / connection, finds by slug", async () => {
+        const folder = randomUUID()
+        const conn = randomUUID()
+        const e2 = await storage.aiEndpoints.create(
+          makeAiEndpoint({ createdAt: at(2), folderId: folder })
+        )
+        const e1 = await storage.aiEndpoints.create(
+          makeAiEndpoint({
+            createdAt: at(1),
+            slug: "summarize",
+            connectionId: conn,
+            params: { temperature: 0.2, stop: ["END"] },
+            inputFormat: "json",
+            outputFormat: "text",
+            inputSchema: { type: "object" },
+            pricing: { inputPerMillion: 0.15, outputPerMillion: 0.6 },
+          })
+        )
+        expect((await storage.aiEndpoints.list()).map((e) => e.id)).toEqual([
+          e1.id,
+          e2.id,
+        ])
+        expect(await storage.aiEndpoints.count()).toBe(2)
+        expect(
+          (await storage.aiEndpoints.list({ folderId: folder })).map(
+            (e) => e.id
+          )
+        ).toEqual([e2.id])
+        expect(
+          (await storage.aiEndpoints.list({ folderId: null })).map((e) => e.id)
+        ).toEqual([e1.id])
+        expect(await storage.aiEndpoints.count({ connectionId: conn })).toBe(1)
+        expect(
+          (await storage.aiEndpoints.list({ offset: 1, limit: 1 })).map(
+            (e) => e.id
+          )
+        ).toEqual([e2.id])
+        expect(await storage.aiEndpoints.get(e1.id)).toEqual(e1)
+        expect(await storage.aiEndpoints.findBySlug("summarize")).toEqual(e1)
+        expect(await storage.aiEndpoints.findBySlug("nope")).toBeNull()
+        await expect(storage.aiEndpoints.create(e1)).rejects.toBeInstanceOf(
+          DuplicateIdError
+        )
+        await expect(
+          storage.aiEndpoints.create(makeAiEndpoint({ slug: "Not A Slug" }))
+        ).rejects.toThrow()
+
+        const moved = await storage.aiEndpoints.update(e1.id, {
+          folderId: folder,
+          slug: "summarize-v2",
+          params: undefined,
+        })
+        expect(moved).toMatchObject({ folderId: folder, slug: "summarize-v2" })
+        expect(moved).not.toHaveProperty("params")
+        expect(moved).toMatchObject({
+          inputFormat: "json",
+          outputFormat: "text",
+        })
+        const reformatted = await storage.aiEndpoints.update(e1.id, {
+          inputFormat: "text",
+          outputFormat: "json",
+          inputSchema: undefined,
+        })
+        expect(await storage.aiEndpoints.get(e1.id)).toEqual(reformatted)
+        expect(reformatted).toMatchObject({
+          inputFormat: "text",
+          outputFormat: "json",
+        })
+        expect(reformatted).not.toHaveProperty("inputSchema")
+        expect(await storage.aiEndpoints.findBySlug("summarize")).toBeNull()
+        expect(await storage.aiEndpoints.count({ folderId: folder })).toBe(2)
+        expect(await storage.aiEndpoints.delete(e2.id)).toBe(true)
+        expect(await storage.aiEndpoints.get(e2.id)).toBeNull()
+      })
+    })
+
+    describe("aiExecutions", () => {
+      it("CRUD, newest first, filters, text search, delete by endpoint", async () => {
+        const ep1 = randomUUID()
+        const ep2 = randomUUID()
+        const x1 = await storage.aiExecutions.create(
+          makeAiExecution({
+            endpointId: ep1,
+            createdAt: at(1),
+            input: { text: "Summarize the QUARTERLY report" },
+          })
+        )
+        const x2 = await storage.aiExecutions.create(
+          makeAiExecution({
+            endpointId: ep1,
+            createdAt: at(2),
+            status: "failed",
+            actor: "agent:bot",
+            result: undefined,
+            error: {
+              kind: "http",
+              message: "Upstream overloaded",
+              status: 503,
+            },
+          })
+        )
+        const x3 = await storage.aiExecutions.create(
+          makeAiExecution({
+            endpointId: ep2,
+            createdAt: at(3),
+            model: "meta/llama",
+            result: { summary: "Revenue grew", score: 42 },
+          })
+        )
+        const ids = (xs: AiExecution[]) => xs.map((x) => x.id)
+        expect(ids(await storage.aiExecutions.list())).toEqual([
+          x3.id,
+          x2.id,
+          x1.id,
+        ])
+        expect(await storage.aiExecutions.get(x2.id)).toEqual(x2)
+        expect((await storage.aiExecutions.get(x2.id))?.result).toBeUndefined()
+        expect(await storage.aiExecutions.count()).toBe(3)
+        expect(
+          ids(await storage.aiExecutions.list({ endpointId: ep1 }))
+        ).toEqual([x2.id, x1.id])
+        expect(
+          await storage.aiExecutions.count({ endpointId: [ep1, ep2] })
+        ).toBe(3)
+        expect(await storage.aiExecutions.count({ endpointId: [] })).toBe(0)
+        expect(
+          ids(await storage.aiExecutions.list({ status: "failed" }))
+        ).toEqual([x2.id])
+        expect(
+          ids(await storage.aiExecutions.list({ actor: "agent:bot" }))
+        ).toEqual([x2.id])
+        expect(
+          ids(await storage.aiExecutions.list({ model: "meta/llama" }))
+        ).toEqual([x3.id])
+        expect(
+          ids(await storage.aiExecutions.list({ from: at(2), to: at(3) }))
+        ).toEqual([x2.id])
+        expect(
+          ids(await storage.aiExecutions.list({ text: "quarterly" }))
+        ).toEqual([x1.id])
+        expect(
+          ids(await storage.aiExecutions.list({ text: "REVENUE" }))
+        ).toEqual([x3.id])
+        expect(ids(await storage.aiExecutions.list({ text: "42" }))).toEqual([
+          x3.id,
+        ])
+        expect(
+          ids(await storage.aiExecutions.list({ text: "overloaded" }))
+        ).toEqual([x2.id])
+        expect(await storage.aiExecutions.count({ text: "a.*b" })).toBe(0)
+        expect(
+          ids(await storage.aiExecutions.list({ offset: 1, limit: 1 }))
+        ).toEqual([x2.id])
+        await expect(storage.aiExecutions.create(x1)).rejects.toBeInstanceOf(
+          DuplicateIdError
+        )
+
+        expect(await storage.aiExecutions.deleteByEndpoint(ep1)).toBe(2)
+        expect(ids(await storage.aiExecutions.list())).toEqual([x3.id])
+        expect(await storage.aiExecutions.deleteByEndpoint(ep1)).toBe(0)
+        expect(await storage.aiExecutions.delete(x3.id)).toBe(true)
+        expect(await storage.aiExecutions.count()).toBe(0)
+      })
+
+      it("deletes by endpoint inside a transaction", async () => {
+        const ep = randomUUID()
+        await storage.aiExecutions.create(makeAiExecution({ endpointId: ep }))
+        const kept = await storage.aiExecutions.create(makeAiExecution())
+        await storage.transaction(async (repos) => {
+          await repos.aiExecutions.create(
+            makeAiExecution({ endpointId: ep, createdAt: at(5) })
+          )
+          expect(await repos.aiExecutions.deleteByEndpoint(ep)).toBe(2)
+          expect(await repos.aiExecutions.count({ endpointId: ep })).toBe(0)
+        })
+        expect((await storage.aiExecutions.list()).map((x) => x.id)).toEqual([
+          kept.id,
+        ])
+      })
+    })
+
+    describe("aiConnections", () => {
+      it("CRUD, ordered by createdAt", async () => {
+        const c2 = await storage.aiConnections.create(
+          makeAiConnection({ createdAt: at(2) })
+        )
+        const c1 = await storage.aiConnections.create(
+          makeAiConnection({ createdAt: at(1), headers: { "X-Title": "a" } })
+        )
+        expect((await storage.aiConnections.list()).map((c) => c.id)).toEqual([
+          c1.id,
+          c2.id,
+        ])
+        expect(await storage.aiConnections.count()).toBe(2)
+        expect(await storage.aiConnections.get(c1.id)).toEqual(c1)
+        await expect(storage.aiConnections.create(c1)).rejects.toBeInstanceOf(
+          DuplicateIdError
+        )
+        await expect(
+          storage.aiConnections.create(
+            makeAiConnection({ baseUrl: "ftp://nope" })
+          )
+        ).rejects.toThrow()
+        expect(
+          await storage.aiConnections.update(c1.id, {
+            apiKeyEncrypted: null,
+            apiKeyLast4: null,
+          })
+        ).toMatchObject({ apiKeyEncrypted: null, apiKeyLast4: null })
+        expect(await storage.aiConnections.delete(c2.id)).toBe(true)
+        expect(await storage.aiConnections.get(c2.id)).toBeNull()
       })
     })
 

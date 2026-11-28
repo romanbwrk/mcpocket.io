@@ -3,8 +3,13 @@
 import { revalidatePath } from "next/cache"
 
 import { getUserServices } from "@/lib/auth/server"
+import {
+  errorExecutionId,
+  type PlaygroundRun,
+} from "@/lib/dashboard/ai-playground"
 import type { ActionResult } from "@/lib/dashboard/explorer"
 import type {
+  AiEndpoint,
   Folder,
   Item,
   Tube,
@@ -17,6 +22,11 @@ import type {
 } from "@mcpocket/core/services/items"
 import { normalizeError } from "@mcpocket/core/services/errors"
 import type { TubeExport } from "@mcpocket/core/domain/tube-export"
+import type {
+  AiConnectionModels,
+  AiConnectionOption,
+} from "@mcpocket/core/services/ai-connections"
+import { summarizeExecution } from "@mcpocket/core/services/ai-executions"
 import type {
   CloneTubeResult,
   ImportTubeResult,
@@ -142,6 +152,102 @@ export async function deleteTubeAction(
     await s.tubes.delete(id, { force: options?.force === true })
     return { id }
   })
+}
+
+// ── AI endpoints (ai-endpoints/07) ───────────────────────────────────────
+
+/**
+ * `{ folderId, name, slug?, description?, systemPrompt?, connectionId, model,
+ * params?, inputSchema?, outputSchema?, pricing? }` — see `aiEndpoints.create`.
+ */
+export async function createEndpointAction(
+  input: unknown
+): Promise<ActionResult<AiEndpoint>> {
+  return run((s) => s.aiEndpoints.create(input))
+}
+
+/** Any configuration field (`null` clears optional ones); invalid JSON Schemas → `validation_error`. */
+export async function updateEndpointAction(
+  id: string,
+  input: unknown
+): Promise<ActionResult<AiEndpoint>> {
+  return run((s) => s.aiEndpoints.update(id, input))
+}
+
+/** `folderId: null` moves the endpoint to the top level. */
+export async function moveEndpointAction(
+  id: string,
+  folderId: string | null
+): Promise<ActionResult<AiEndpoint>> {
+  return run((s) => s.aiEndpoints.move(id, folderId))
+}
+
+export async function deleteEndpointAction(
+  id: string
+): Promise<ActionResult<{ id: string }>> {
+  return run(async (s) => {
+    await s.aiEndpoints.delete(id)
+    return { id }
+  })
+}
+
+/** `{ id, name, adapter }` of every provider connection (connection picker). */
+export async function listAiConnectionOptionsAction(): Promise<
+  ActionResult<AiConnectionOption[]>
+> {
+  const services = await getUserServices()
+  try {
+    return { ok: true, data: await services.aiConnections.options() }
+  } catch (error) {
+    return { ok: false, error: normalizeError(error) }
+  }
+}
+
+/** Models a connection's provider lists (model dropdown in the editor). */
+export async function listAiConnectionModelsAction(
+  connectionId: string
+): Promise<ActionResult<AiConnectionModels>> {
+  const services = await getUserServices()
+  try {
+    return {
+      ok: true,
+      data: await services.aiConnections.models(connectionId),
+    }
+  } catch (error) {
+    return { ok: false, error: normalizeError(error) }
+  }
+}
+
+/**
+ * Testing playground (ai-endpoints/08): runs the endpoint's saved
+ * configuration with `input` as an ordinary execution (actor
+ * `user:<name>`, recorded in the history). A recorded failure (invalid
+ * input, provider error / timeout, invalid output, connection problem) is a
+ * `failed` run carrying the error and the recorded execution; errors before
+ * anything was recorded (unknown endpoint, no `endpoints:execute`) are
+ * action errors.
+ */
+export async function runEndpointAction(
+  id: string,
+  input: unknown
+): Promise<ActionResult<PlaygroundRun>> {
+  const services = await getUserServices()
+  try {
+    const outcome = await services.aiExecutions.execute(id, { input })
+    return { ok: true, data: { status: "succeeded", outcome } }
+  } catch (thrown) {
+    const error = normalizeError(thrown)
+    const executionId = errorExecutionId(error)
+    if (!executionId) return { ok: false, error }
+    const execution = await services.aiExecutions
+      .get(executionId)
+      .then(summarizeExecution)
+      .catch(() => null)
+    return {
+      ok: true,
+      data: { status: "failed", executionId, error, execution },
+    }
+  }
 }
 
 // ── Items (inspector, ticket 12) ─────────────────────────────────────────
