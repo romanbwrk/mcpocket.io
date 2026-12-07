@@ -9,7 +9,7 @@ import {
   oauthConfigFromEnv,
   verifyOAuthToken,
 } from "../auth/oauth"
-import type { Access } from "../domain/access"
+import { normalizeScope, type Access } from "../domain/access"
 import type { Actor } from "../domain/actor"
 import {
   ForbiddenError,
@@ -221,7 +221,7 @@ export async function authenticatePrincipal(
   if (!managed || managed.revokedAt) throw new UnauthorizedError()
   const access: Access = {
     role: managed.role,
-    scope: managed.role === "admin" ? null : managed.scope,
+    scope: managed.role === "admin" ? null : normalizeScope(managed.scope),
   }
   const bound = managed.agentId ?? null
   if (bound && agentId && agentId !== bound) {

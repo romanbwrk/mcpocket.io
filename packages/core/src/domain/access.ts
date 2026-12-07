@@ -103,6 +103,14 @@ export const makeScope = (partial: Partial<AccessScope> = {}): AccessScope => ({
   ) as Omit<AccessScope, "folderIds">),
 })
 
+/**
+ * A stored scope with every id list present. Records are validated on write
+ * only, so keys saved before a leaf kind existed lack its list.
+ */
+export const normalizeScope = (
+  scope: Partial<AccessScope> | null | undefined
+): AccessScope | null => (scope ? makeScope(scope) : null)
+
 /** Effective permissions of an authenticated principal. */
 export type Access = {
   role: Role

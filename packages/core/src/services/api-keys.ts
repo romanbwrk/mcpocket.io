@@ -7,6 +7,7 @@ import {
   AccessScopeSchema,
   isScopeEmpty,
   makeScope,
+  normalizeScope,
   RoleSchema,
   scopeLeafIds,
   type AccessScope,
@@ -104,7 +105,7 @@ export function toApiKeyView(record: ApiKeyRecord): ApiKeyView {
     source: "managed",
     description: record.description ?? null,
     role: record.role,
-    scope: record.scope,
+    scope: normalizeScope(record.scope),
     agentId: record.agentId ?? null,
     rateLimitPerMinute: record.rateLimitPerMinute ?? null,
     secretPrefix: record.secretPrefix,
@@ -317,7 +318,9 @@ export function createApiKeyService(ctx: ServiceContext, actor: Actor) {
         const record = await requireManaged(repos, id)
         const role = parsed.role ?? record.role
         const scope =
-          parsed.scope !== undefined ? dedupe(parsed.scope) : record.scope
+          parsed.scope !== undefined
+            ? dedupe(parsed.scope)
+            : normalizeScope(record.scope)
         await assertValidPermissions(repos, role, scope)
         const patch: Patch<ApiKeyRecord> = { role, scope }
         if (parsed.description !== undefined) {
